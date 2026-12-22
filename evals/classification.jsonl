@@ -1,0 +1,50 @@
+{"turns":["Hey there"],"expected":{"intent":"conversation","complexity":"low"}}
+{"turns":["Good morning!"],"expected":{"intent":"conversation","complexity":"low"}}
+{"turns":["Thanks, that helped."],"expected":{"intent":"conversation","complexity":"low"}}
+{"turns":["Nice to meet you."],"expected":{"intent":"conversation","complexity":"low"}}
+{"turns":["Hello, are you available?"],"expected":{"intent":"conversation","complexity":"low"}}
+{"turns":["What does HTTP 404 mean?"],"expected":{"intent":"question_answering","complexity":"low"}}
+{"turns":["How many seconds are in an hour?"],"expected":{"intent":"question_answering","complexity":"low"}}
+{"turns":["Explain Rust borrowing with examples of mutable and shared references."],"expected":{"intent":"question_answering","complexity":"medium"}}
+{"turns":["What is the capital of Finland?"],"expected":{"intent":"question_answering","complexity":"low"}}
+{"turns":["What is a SQLite transaction?","What about rollback?"],"expected":{"intent":"question_answering","complexity":"low"}}
+{"turns":["Write a Python function to turn Celsius into Fahrenheit."],"expected":{"intent":"code_generation","complexity":"low"}}
+{"turns":["Write a small Axum endpoint with typed path and JSON response."],"expected":{"intent":"code_generation","complexity":"medium"}}
+{"turns":["Implement a bounded worker pool with cancellation and backpressure in Go."],"expected":{"intent":"code_generation","complexity":"high"}}
+{"turns":["Write a function that adds two integers."],"expected":{"intent":"code_generation","complexity":"low"}}
+{"turns":["Implement a cache that expires entries and test it without sleeps.","Go ahead."],"expected":{"intent":"code_generation","complexity":"medium"}}
+{"turns":["Simplify this function: if flag { true } else { false }. Keep behavior."],"expected":{"intent":"code_refactoring","complexity":"low"}}
+{"turns":["Refactor this handler to separate parsing from business logic while keeping its API."],"expected":{"intent":"code_refactoring","complexity":"medium"}}
+{"turns":["Extract the duplicate parsing code into an existing helper; leave the output unchanged."],"expected":{"intent":"code_refactoring","complexity":"medium"}}
+{"turns":["Simplify how we build a Vec of references without adding clones.","Do it."],"expected":{"intent":"code_refactoring","complexity":"medium"}}
+{"turns":["Rewrite this nested boolean branch as one boolean expression."],"expected":{"intent":"code_refactoring","complexity":"low"}}
+{"turns":["Why is this async service hanging when two tasks acquire the same locks in different orders?"],"expected":{"intent":"debugging","complexity":"high"}}
+{"turns":["Help diagnose intermittent duplicate records after a database failover.","Go ahead."],"expected":{"intent":"debugging","complexity":"high"}}
+{"turns":["Find why index 3 panics on an array of three elements."],"expected":{"intent":"debugging","complexity":"low"}}
+{"turns":["Trace why my JSON endpoint sends 400 when numeric fields arrive as strings."],"expected":{"intent":"debugging","complexity":"medium"}}
+{"turns":["Diagnose why a stream only loses bytes under simultaneous cancellation and backpressure."],"expected":{"intent":"debugging","complexity":"high"}}
+{"turns":["Compare buffering and streaming for a gateway that enforces full-output policies."],"expected":{"intent":"reasoning","complexity":"high"}}
+{"turns":["Evaluate the tradeoffs between a local SQLite database and a managed database for a small team."],"expected":{"intent":"reasoning","complexity":"medium"}}
+{"turns":["Design a geographically distributed job scheduler that avoids double execution during failover."],"expected":{"intent":"reasoning","complexity":"high"}}
+{"turns":["Decide whether we should share one classifier across tenants with different privacy requirements."],"expected":{"intent":"reasoning","complexity":"high"}}
+{"turns":["Pick between two meeting slots while satisfying these three availability constraints."],"expected":{"intent":"reasoning","complexity":"medium"}}
+{"turns":["Summarize: The shop opens late on Monday and closes early on Wednesday."],"expected":{"intent":"summarization","complexity":"low"}}
+{"turns":["Summarize the major decisions and unresolved items in these meeting notes."],"expected":{"intent":"summarization","complexity":"medium"}}
+{"turns":["Summarize this paragraph in one sentence.","Keep it to five words."],"expected":{"intent":"summarization","complexity":"low"}}
+{"turns":["Condense the text: We tried three routes but only the direct route arrived on time."],"expected":{"intent":"summarization","complexity":"low"}}
+{"turns":["Create a concise summary of these two documents, separating areas of agreement and disagreement."],"expected":{"intent":"summarization","complexity":"medium"}}
+{"turns":["Extract the date: The event is on October 5."],"expected":{"intent":"extraction","complexity":"low"}}
+{"turns":["Return only the city names from this list: Oslo, 30, Lima, 14."],"expected":{"intent":"extraction","complexity":"low"}}
+{"turns":["Extract names and deadlines from these meeting notes into a JSON array."],"expected":{"intent":"extraction","complexity":"medium"}}
+{"turns":["Pull out the ticket IDs from: T-12 and T-34 are open."],"expected":{"intent":"extraction","complexity":"low"}}
+{"turns":["Extract the account name from this sample response.","Return just the name, no prose."],"expected":{"intent":"extraction","complexity":"low"}}
+{"turns":["Draft a friendly reminder email for tomorrow's meeting."],"expected":{"intent":"writing","complexity":"low"}}
+{"turns":["Write a tactful announcement explaining a schedule change to three stakeholder groups."],"expected":{"intent":"writing","complexity":"medium"}}
+{"turns":["Write a short haiku about rain."],"expected":{"intent":"writing","complexity":"low"}}
+{"turns":["Draft a thank-you note for a neighbor.","Make it less formal."],"expected":{"intent":"writing","complexity":"low"}}
+{"turns":["Write a launch email that explains the migration deadline without using technical jargon."],"expected":{"intent":"writing","complexity":"medium"}}
+{"turns":["Go ahead."],"expected":{"intent":"unknown","complexity":"low"}}
+{"turns":["Do that again."],"expected":{"intent":"unknown","complexity":"low"}}
+{"turns":["Use the other one."],"expected":{"intent":"unknown","complexity":"low"}}
+{"turns":["The thing we talked about earlier."],"expected":{"intent":"unknown","complexity":"low"}}
+{"turns":["Fix it."],"expected":{"intent":"unknown","complexity":"low"}}
