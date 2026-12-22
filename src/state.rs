@@ -10,6 +10,7 @@ use crate::{
     lifecycle::LifecycleSnapshot,
     policy::PolicyEngine,
     provider::openai_compatible::OpenAiCompatibleClient,
+    routing::RoutingConfig,
     storage::Storage,
 };
 
@@ -23,6 +24,7 @@ pub struct AppState {
     pub auth_mode: AuthMode,
     pub session_cookie_secure: bool,
     pub managed_provider: Option<ManagedProvider>,
+    pub routing: RoutingConfig,
     capture_content: bool,
     retention_seconds: Option<i64>,
 }
@@ -62,8 +64,21 @@ impl AppState {
         } else {
             None
         };
+        let routing = RoutingConfig::load(
+            config.routing_file.as_deref(),
+            config.auth_mode,
+            managed_provider
+                .as_ref()
+                .map(|p| p.approved_models.as_slice()),
+        )?;
         let storage = Storage::open(&config.database_path)?;
         let policies = PolicyEngine::from_dir(&config.policy_dir)?.list_policies();
+        for policy in policies
+            .iter()
+            .chain(storage.list_scoped_policies()?.iter().map(|s| &s.policy))
+        {
+            routing.validate_policy(policy)?;
+        }
         for policy in policies {
             storage.save_policy(&policy)?;
         }
@@ -86,6 +101,7 @@ impl AppState {
         state.session_cookie_secure = config.session_cookie_secure;
         state.capture_content = config.capture_content;
         state.retention_seconds = config.retention_seconds;
+        state.routing = routing;
         state.managed_provider = managed_provider;
         state.expire_lifecycles()?;
         Ok(state)
@@ -121,6 +137,7 @@ impl AppState {
             auth_mode: AuthMode::Disabled,
             session_cookie_secure: false,
             managed_provider: None,
+            routing: RoutingConfig::default(),
             capture_content: false,
             retention_seconds: None,
         }

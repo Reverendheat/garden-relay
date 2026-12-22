@@ -1100,6 +1100,7 @@ mod tests {
             },
             action: StaticAction::Single(StaticEffect {
                 effect: StaticEffectKind::Deny,
+                model: None,
                 reason: Some("Tenant header is required.".to_owned()),
                 level: None,
                 message: None,

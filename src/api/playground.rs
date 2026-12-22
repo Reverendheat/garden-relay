@@ -11,8 +11,11 @@ use serde_json::Value;
 
 use crate::{
     api::openai::ChatCompletionRequest,
+    classification::{Classification, Intent},
     domain::RequestMetadata,
-    policy::{PolicyContext, PolicyDecision, PolicyEngine, StaticPolicy},
+    identity::TenantScope,
+    policy::{PolicyContext, PolicyDecision, PolicyEffect, PolicyEngine, StaticPolicy},
+    routing::check_resolved_model,
     state::AppState,
 };
 
@@ -22,6 +25,7 @@ pub struct PlaygroundEvaluationRequest {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     pub request: Value,
+    pub classification: Option<Classification>,
     #[serde(default)]
     pub response: Option<Value>,
     #[serde(default)]
@@ -34,13 +38,18 @@ pub struct PlaygroundEvaluationRequest {
 pub struct PlaygroundEvaluationResponse {
     pub matched: bool,
     pub decision: PolicyDecision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<Value>,
 }
 
 pub async fn evaluate_policy(
     State(state): State<AppState>,
     Json(input): Json<PlaygroundEvaluationRequest>,
 ) -> Result<Json<PlaygroundEvaluationResponse>, PlaygroundError> {
-    input.policy.validate().map_err(PlaygroundError::policy)?;
+    state
+        .routing
+        .validate_policy(&input.policy)
+        .map_err(PlaygroundError::policy)?;
     if input.app_id.is_some() && input.tenant_id.is_none() {
         return Err(PlaygroundError::request("app scope requires a tenant"));
     }
@@ -74,6 +83,12 @@ pub async fn evaluate_policy(
 
     let relay_request = chat_request.into_relay_request(RequestMetadata::from_headers(&headers));
     let phase = input.policy.phase;
+    let route_policy = input
+        .policy
+        .route_alias()
+        .map_err(PlaygroundError::policy)?
+        .is_some();
+    let policy_name = input.policy.name.clone();
     let engine = PolicyEngine::from_policies(vec![input.policy]);
     let ctx = PolicyContext {
         headers: &headers,
@@ -81,6 +96,59 @@ pub async fn evaluate_policy(
         request_body: &input.request,
         response_body: input.response.as_ref(),
     };
+    if route_policy {
+        let classification = input.classification.ok_or_else(|| {
+            PlaygroundError::request("provide sample classification for route rules")
+        })?;
+        let rule = if classification.intent == Intent::Unknown {
+            None
+        } else {
+            engine
+                .select_route(&ctx, None, &classification)
+                .map_err(PlaygroundError::unavailable)?
+        };
+        let matched = rule.is_some();
+        let effects = rule
+            .as_ref()
+            .map(|rule| PolicyEffect::Route {
+                model: rule.alias.clone(),
+            })
+            .into_iter()
+            .collect();
+        let fallback = if classification.intent == Intent::Unknown {
+            "unknown_intent"
+        } else {
+            "no_match"
+        };
+        let route = state.routing.suggest(rule, &input.request, fallback);
+        let scope = input
+            .tenant_id
+            .as_deref()
+            .map(|tenant| match input.app_id.as_deref() {
+                Some(app) => TenantScope::app(tenant, app),
+                None => TenantScope::tenant(tenant),
+            });
+        let route = if let Some(route) = route {
+            match check_resolved_model(&state.policy_engine, &ctx, scope.as_ref(), route.model)
+                .map_err(PlaygroundError::unavailable)?
+            {
+                Some(deny) => serde_json::json!({"denied_by": deny.policy_name}),
+                None => serde_json::json!(route),
+            }
+        } else {
+            Value::Null
+        };
+        return Ok(Json(PlaygroundEvaluationResponse {
+            matched,
+            decision: PolicyDecision {
+                policy_name,
+                phase,
+                matched,
+                effects,
+            },
+            route: Some(route),
+        }));
+    }
     let decisions = engine
         .evaluate(phase, &ctx)
         .map_err(PlaygroundError::unavailable)?;
@@ -92,6 +160,7 @@ pub async fn evaluate_policy(
     Ok(Json(PlaygroundEvaluationResponse {
         matched: decision.matched,
         decision,
+        route: None,
     }))
 }
 
@@ -187,6 +256,7 @@ mod tests {
             },
             action: StaticAction::Single(StaticEffect {
                 effect: StaticEffectKind::Deny,
+                model: None,
                 reason: Some("Tenant header is required.".to_owned()),
                 level: None,
                 message: None,
@@ -220,6 +290,7 @@ mod tests {
                 policy: tenant_policy(),
                 headers: BTreeMap::new(),
                 request: sample_request(),
+                classification: None,
                 response: None,
                 tenant_id: None,
                 app_id: None,
@@ -241,6 +312,7 @@ mod tests {
                 policy: tenant_policy(),
                 headers: BTreeMap::from([("x-garden-tenant".to_owned(), "tenant_123".to_owned())]),
                 request: sample_request(),
+                classification: None,
                 response: None,
                 tenant_id: None,
                 app_id: None,
@@ -261,6 +333,7 @@ mod tests {
                 policy: tenant_policy(),
                 headers: BTreeMap::new(),
                 request: json!({ "model": "gpt-4.1-mini", "messages": [] }),
+                classification: None,
                 response: None,
                 tenant_id: None,
                 app_id: None,

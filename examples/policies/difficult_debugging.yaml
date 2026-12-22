@@ -1,0 +1,8 @@
+name: difficult_debugging
+phase: before_model
+if:
+  intent: debugging
+  complexity: high
+then:
+  effect: route
+  model: reasoning

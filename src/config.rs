@@ -19,6 +19,7 @@ pub struct Config {
     pub capture_content: bool,
     pub retention_seconds: Option<i64>,
     pub managed_models: Option<String>,
+    pub routing_file: Option<std::path::PathBuf>,
 }
 
 fn timeout_from_env(name: &str, default_ms: u64) -> anyhow::Result<Duration> {
@@ -85,6 +86,7 @@ impl Config {
                 .unwrap_or(false),
             retention_seconds,
             managed_models: env::var("GARDEN_RELAY_MANAGED_MODELS").ok(),
+            routing_file: env::var_os("GARDEN_RELAY_ROUTING_FILE").map(Into::into),
             host,
             port,
             openai_base_url,

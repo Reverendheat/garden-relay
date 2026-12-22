@@ -126,9 +126,81 @@ impl PolicyEngine {
             .map_err(|_| anyhow::anyhow!("policy store unavailable"))?;
         Ok(policies
             .iter()
-            .filter(|policy| policy.applies_to(scope) && policy.policy.phase == phase)
+            .filter(|policy| {
+                policy.applies_to(scope)
+                    && policy.policy.phase == phase
+                    && !policy.policy.action.has_route()
+            })
             .map(|policy| policy.policy.evaluate(ctx))
             .collect())
+    }
+
+    pub fn select_route(
+        &self,
+        ctx: &PolicyContext<'_>,
+        scope: Option<&TenantScope>,
+        classification: &crate::classification::Classification,
+    ) -> anyhow::Result<Option<RouteMatch>> {
+        let policies = self
+            .policies
+            .read()
+            .map_err(|_| anyhow::anyhow!("policy store unavailable"))?;
+        let mut selected: Option<(u8, RouteMatch)> = None;
+        for scoped in policies
+            .iter()
+            .filter(|policy| policy.applies_to(scope) && policy.policy.action.has_route())
+        {
+            let condition = &scoped.policy.condition;
+            if condition
+                .intent
+                .is_some_and(|intent| classification.intent != intent)
+                || condition
+                    .complexity
+                    .is_some_and(|complexity| classification.complexity != complexity)
+                || !condition.matches(ctx)
+                || selected
+                    .as_ref()
+                    .is_some_and(|(rank, _)| *rank >= scoped.rank())
+            {
+                continue;
+            }
+            if let Some(alias) = scoped.policy.route_alias()? {
+                selected = Some((
+                    scoped.rank(),
+                    RouteMatch {
+                        policy_id: scoped.policy_id.clone(),
+                        policy_name: scoped.policy.name.clone(),
+                        tenant_id: scoped.tenant_id.clone(),
+                        app_id: scoped.app_id.clone(),
+                        alias,
+                    },
+                ));
+            }
+        }
+        Ok(selected.map(|(_, route)| route))
+    }
+
+    pub fn deny_resolved_model(
+        &self,
+        ctx: &PolicyContext<'_>,
+        scope: Option<&TenantScope>,
+    ) -> anyhow::Result<Option<PolicyDecision>> {
+        let policies = self
+            .policies
+            .read()
+            .map_err(|_| anyhow::anyhow!("policy store unavailable"))?;
+        Ok(policies
+            .iter()
+            .filter(|policy| {
+                policy.applies_to(scope)
+                    && matches!(
+                        policy.policy.phase,
+                        PolicyPhase::BeforeInput | PolicyPhase::BeforeModel
+                    )
+                    && !policy.policy.action.has_route()
+            })
+            .map(|policy| policy.policy.evaluate(ctx))
+            .find(|decision| decision.deny_reason().is_some()))
     }
 
     #[cfg(test)]
@@ -198,6 +270,15 @@ impl ScopedPolicy {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteMatch {
+    pub policy_id: String,
+    pub policy_name: String,
+    pub tenant_id: Option<String>,
+    pub app_id: Option<String>,
+    pub alias: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct PolicyContext<'a> {
     pub headers: &'a HeaderMap,
@@ -226,6 +307,9 @@ impl PolicyDecision {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum PolicyEffect {
+    Route {
+        model: String,
+    },
     Deny {
         reason: String,
     },
@@ -271,7 +355,29 @@ impl StaticPolicy {
             anyhow::bail!("policy '{}' must define at least one condition", self.name);
         }
 
+        let is_route = self.route_alias()?.is_some();
+        anyhow::ensure!(
+            is_route || (self.condition.intent.is_none() && self.condition.complexity.is_none()),
+            "classification conditions require a route-only policy"
+        );
         Ok(())
+    }
+
+    pub fn route_alias(&self) -> anyhow::Result<Option<String>> {
+        if !self.action.has_route() {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            self.phase == PolicyPhase::BeforeModel,
+            "route rules must use before_model"
+        );
+        let effects = self.action.to_effects();
+        if let [PolicyEffect::Route { model }] = effects.as_slice()
+            && !model.trim().is_empty()
+        {
+            return Ok(Some(model.clone()));
+        }
+        anyhow::bail!("a route rule must contain exactly one route with a model alias")
     }
 
     fn evaluate(&self, ctx: &PolicyContext<'_>) -> PolicyDecision {
@@ -293,6 +399,8 @@ impl StaticPolicy {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct StaticCondition {
+    pub intent: Option<crate::classification::Intent>,
+    pub complexity: Option<crate::classification::Complexity>,
     pub always: Option<bool>,
     pub missing_header: Option<String>,
     pub header_equals: Option<HeaderEqualsCondition>,
@@ -310,7 +418,9 @@ pub struct StaticCondition {
 
 impl StaticCondition {
     fn has_any_condition(&self) -> bool {
-        self.always.is_some()
+        self.intent.is_some()
+            || self.complexity.is_some()
+            || self.always.is_some()
             || self.missing_header.is_some()
             || self.header_equals.is_some()
             || self.model.is_some()
@@ -449,6 +559,15 @@ pub enum StaticAction {
 }
 
 impl StaticAction {
+    fn has_route(&self) -> bool {
+        match self {
+            Self::Single(effect) => effect.effect == StaticEffectKind::Route,
+            Self::Multiple { effects } => effects
+                .iter()
+                .any(|effect| effect.effect == StaticEffectKind::Route),
+        }
+    }
+
     fn to_effects(&self) -> Vec<PolicyEffect> {
         match self {
             Self::Single(effect) => vec![effect.to_effect()],
@@ -460,6 +579,7 @@ impl StaticAction {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StaticEffect {
     pub effect: StaticEffectKind,
+    pub model: Option<String>,
     pub reason: Option<String>,
     pub level: Option<LogLevel>,
     pub message: Option<String>,
@@ -471,6 +591,9 @@ pub struct StaticEffect {
 impl StaticEffect {
     fn to_effect(&self) -> PolicyEffect {
         match self.effect {
+            StaticEffectKind::Route => PolicyEffect::Route {
+                model: self.model.clone().unwrap_or_default(),
+            },
             StaticEffectKind::Deny => PolicyEffect::Deny {
                 reason: self
                     .reason
@@ -496,9 +619,10 @@ impl StaticEffect {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StaticEffectKind {
+    Route,
     Deny,
     Log,
     DisableTools,
@@ -811,6 +935,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn route_winner_uses_scope_then_name_and_is_not_an_ordinary_effect() {
+        let make_rule = |name: &str, tenant: Option<&str>, app: Option<&str>| {
+            let policy: StaticPolicy = serde_json::from_value(json!({
+                "name":name, "phase":"before_model", "if":{"intent":"debugging"},
+                "then":{"effect":"route","model":name}
+            }))
+            .unwrap();
+            policy.validate().unwrap();
+            ScopedPolicy {
+                policy_id: name.into(),
+                tenant_id: tenant.map(str::to_owned),
+                app_id: app.map(str::to_owned),
+                policy,
+            }
+        };
+        let engine = PolicyEngine::from_scoped_policies(vec![
+            make_rule("global", None, None),
+            make_rule("tenant", Some("t"), None),
+            make_rule("app_z", Some("t"), Some("a")),
+            make_rule("app_a", Some("t"), Some("a")),
+        ]);
+        let headers = HeaderMap::new();
+        let request = relay_request();
+        let body = json!({});
+        let ctx = PolicyContext {
+            headers: &headers,
+            request: &request,
+            request_body: &body,
+            response_body: None,
+        };
+        let scope = TenantScope::app("t", "a");
+        let classification = crate::classification::Classification {
+            intent: crate::classification::Intent::Debugging,
+            complexity: crate::classification::Complexity::High,
+        };
+        assert_eq!(
+            engine
+                .select_route(&ctx, Some(&scope), &classification)
+                .unwrap()
+                .unwrap()
+                .alias,
+            "app_a"
+        );
+        assert!(
+            engine
+                .evaluate_scoped(PolicyPhase::BeforeModel, &ctx, Some(&scope))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rejects_classification_conditions_on_denials_and_mixed_route_effects() {
+        for action in [
+            json!({"effect":"deny"}),
+            json!({"effects":[{"effect":"route","model":"fast"},{"effect":"deny"}]}),
+        ] {
+            let policy: StaticPolicy = serde_json::from_value(json!({"name":"invalid", "phase":"before_model", "if":{"intent":"debugging"}, "then":action})).unwrap();
+            assert!(policy.validate().is_err());
+        }
+    }
+
     fn relay_request() -> RelayRequest {
         RelayRequest {
             operation: RelayOperation::ChatCompletion,
@@ -830,6 +1017,7 @@ mod tests {
     fn deny_action(reason: Option<&str>) -> StaticAction {
         StaticAction::Single(StaticEffect {
             effect: StaticEffectKind::Deny,
+            model: None,
             reason: reason.map(ToOwned::to_owned),
             level: None,
             message: None,

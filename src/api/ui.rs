@@ -486,6 +486,7 @@ const ADMIN_UI: &str = r#"<!doctype html>
           </div>
           <div class="playground-column">
             <label><span>Chat completion request</span><textarea id="playground-request" spellcheck="false"></textarea></label>
+            <label><span>Sample classification (route rules)</span><textarea id="playground-classification" spellcheck="false" placeholder='{"intent":"debugging","complexity":"high"}'></textarea></label>
             <label><span>Optional provider response</span><textarea id="playground-response" spellcheck="false"></textarea></label>
             <div class="result-summary" id="playground-summary">
               <strong id="playground-status">Not run</strong>
@@ -703,6 +704,7 @@ const ADMIN_UI: &str = r#"<!doctype html>
       setPlaygroundSummary("Running", "", "");
       try {
         const responseText = $("playground-response").value.trim();
+        const classificationText = $("playground-classification").value.trim();
         const result = await fetchJson("/v1/playground/evaluate", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -711,11 +713,12 @@ const ADMIN_UI: &str = r#"<!doctype html>
             headers: parseRequiredJson("Sample headers", $("playground-headers").value),
             request: parseRequiredJson("Chat completion request", $("playground-request").value),
             response: responseText ? parseRequiredJson("Provider response", responseText) : null,
+            classification: classificationText ? parseRequiredJson("Sample classification", classificationText) : null,
             tenant_id: $("playground-tenant").value || null,
             app_id: $("playground-app").value || null,
           }),
         });
-        $("playground-result").textContent = pretty(result.decision);
+        $("playground-result").textContent = pretty(Object.hasOwn(result, "route") ? result : result.decision);
         setPlaygroundSummary(
           result.matched ? "Matched" : "Not matched",
           result.decision.phase,

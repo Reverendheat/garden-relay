@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header::AUTHORIZATION},
     response::{IntoResponse, Response},
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    auth::AuthContext,
+    classification::{self, Intent},
     domain::{
         Message, MessageContent, MessageRole, RelayOperation, RelayOptions, RelayRequest,
         RequestMetadata,
@@ -16,6 +18,7 @@ use crate::{
     lifecycle::{LifecyclePhase, RequestLifecycle},
     policy::{AugmentMode, PolicyContext, PolicyEffect, PolicyMessage, PolicyPhase},
     provider::openai_compatible::ProviderError,
+    routing::{RoutingMode, check_resolved_model},
     state::AppState,
 };
 
@@ -42,8 +45,86 @@ fn ensure_approved_model(state: &AppState, model: &str) -> Result<(), ApiError> 
     Ok(())
 }
 
+async fn route_request(
+    state: &AppState,
+    lifecycle: &mut RequestLifecycle,
+    ctx: PolicyContext<'_>,
+    auth: &AuthContext,
+    bearer: HeaderValue,
+) -> Result<Option<String>, ApiError> {
+    let config = &state.routing;
+    let shadow = config.mode == RoutingMode::Shadow;
+    let scope = TenantScope::app(&auth.tenant_id, &auth.app_id);
+    let mut rule = None;
+    let fallback;
+    if config.classification_tenants.contains(&auth.tenant_id) {
+        let start = std::time::Instant::now();
+        let result = classification::classify(
+            &state.openai,
+            bearer,
+            &config.classifier,
+            std::time::Duration::from_millis(config.classification_timeout_ms),
+            &ctx.request.messages,
+        )
+        .await;
+        let elapsed = start.elapsed().as_millis();
+        match result {
+            Ok(result) => {
+                lifecycle.record_event("classification.completed", serde_json::json!({"classification": result.classification, "duration_ms": elapsed, "usage_tokens": result.usage_tokens}));
+                if result.classification.intent == Intent::Unknown {
+                    fallback = "unknown_intent";
+                } else {
+                    fallback = "no_match";
+                    rule = state
+                        .policy_engine
+                        .select_route(&ctx, Some(&scope), &result.classification)
+                        .map_err(ApiError::policy_unavailable)?;
+                }
+            }
+            Err(reason) => {
+                lifecycle.record_event(
+                    "classification.failed",
+                    serde_json::json!({"reason": reason, "duration_ms": elapsed}),
+                );
+                fallback = "classifier_failed";
+            }
+        }
+    } else {
+        lifecycle.record_event(
+            "classification.skipped",
+            serde_json::json!({"reason":"not_permitted"}),
+        );
+        if shadow {
+            return Ok(None);
+        }
+        fallback = "classification_not_permitted";
+    }
+    let route = config.suggest(rule, ctx.request_body, fallback).ok_or_else(|| {
+        lifecycle.record_event("route.unavailable", serde_json::json!({"reason":"no_compatible_target", "classification_fallback":fallback}));
+        ApiError::invalid_request("no compatible routing target")
+    })?;
+    ensure_approved_model(state, route.model)?;
+    if let Some(deny) = check_resolved_model(&state.policy_engine, &ctx, Some(&scope), route.model)
+        .map_err(ApiError::policy_unavailable)?
+    {
+        lifecycle.record_event(
+            "route.denied",
+            serde_json::json!({"suggested_model":route.model,"policy":deny.policy_name}),
+        );
+        return Err(ApiError::policy_denied(
+            deny.deny_reason().unwrap_or("route denied"),
+        ));
+    }
+    lifecycle.record_event("route.selected", serde_json::json!({
+        "requested_model":ctx.request.model, "suggestion":route,
+        "actual_model":if shadow { ctx.request.model.as_str() } else { route.model }, "shadow":shadow
+    }));
+    Ok(Some(route.model.to_owned()))
+}
+
 pub async fn chat_completions(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
@@ -64,6 +145,35 @@ pub async fn chat_completions(
     }
     let relay_request = request.into_relay_request(RequestMetadata::from_headers(&headers));
     lifecycle.set_relay_request(relay_request.clone());
+
+    let mode = state.routing.mode;
+    let routing_auth = if mode == RoutingMode::Off {
+        None
+    } else {
+        Some(auth.as_ref().map(|auth| &auth.0).ok_or_else(|| {
+            fail_lifecycle(
+                &state,
+                &mut lifecycle,
+                ApiError::authentication("routing requires authenticated relay identity"),
+            )
+        })?)
+    };
+    if mode == RoutingMode::Shadow && relay_request.model == "auto" {
+        return Err(fail_lifecycle(
+            &state,
+            &mut lifecycle,
+            ApiError::invalid_request("shadow mode requires an explicit baseline model"),
+        ));
+    }
+    let early_bearer = if mode != RoutingMode::Off {
+        Some(
+            provider_bearer(&state, &headers)
+                .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?,
+        )
+    } else {
+        None
+    };
+    let auto = mode == RoutingMode::Active && relay_request.model == "auto";
 
     apply_policy_phase(
         &state,
@@ -98,13 +208,39 @@ pub async fn chat_completions(
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
-    let relay_request = ChatCompletionRequest::from_body(&body)
+    let mut relay_request = ChatCompletionRequest::from_body(&body)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
         .into_relay_request(relay_request.metadata);
-    ensure_approved_model(&state, &relay_request.model)
+    if !auto {
+        ensure_approved_model(&state, &relay_request.model)
+            .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+    }
+    let authorization = early_bearer
+        .map_or_else(|| provider_bearer(&state, &headers), Ok)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-    let authorization = provider_bearer(&state, &headers)
-        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+    let ctx = PolicyContext {
+        headers: &headers,
+        request: &relay_request,
+        request_body: &body,
+        response_body: None,
+    };
+    if let Some(auth) = routing_auth
+        && (auto || mode == RoutingMode::Shadow)
+    {
+        let route = route_request(&state, &mut lifecycle, ctx, auth, authorization.clone()).await;
+        match route {
+            Ok(Some(model)) if auto => {
+                body["model"] = Value::from(model.as_str());
+                relay_request.model = model;
+            }
+            Err(error) if auto => return Err(fail_lifecycle(&state, &mut lifecycle, error)),
+            Err(error) => lifecycle.record_event(
+                "route.shadow_failed",
+                serde_json::json!({"code": error.code, "actual_model": relay_request.model}),
+            ),
+            _ => {}
+        }
+    }
 
     lifecycle.record_phase(LifecyclePhase::ProviderCall);
     lifecycle.record_event(
@@ -455,6 +591,14 @@ fn apply_policy_effect(
     can_mutate_request: bool,
 ) -> Result<(), ApiError> {
     match effect {
+        PolicyEffect::Route { .. } => {
+            return Err(ApiError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "policy_unavailable",
+                message: "route effect is not an enforcement action".into(),
+                request_id: None,
+            });
+        }
         PolicyEffect::Deny { reason } => {
             lifecycle.record_event(
                 "policy.effect.applied",
@@ -690,7 +834,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "hello relay" }]
         });
 
-        let error = chat_completions(State(state.clone()), HeaderMap::new(), Json(request))
+        let error = chat_completions(State(state.clone()), None, HeaderMap::new(), Json(request))
             .await
             .expect_err("missing auth should be rejected");
 
@@ -716,6 +860,7 @@ mod tests {
     async fn rejects_streaming_until_it_is_implemented() {
         let error = chat_completions(
             State(test_app_state()),
+            None,
             HeaderMap::new(),
             Json(json!({
                 "model":"example", "stream":true, "messages":[{"role":"user","content":"hello"}]
@@ -747,7 +892,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "hello relay" }]
         });
 
-        let error = chat_completions(State(state.clone()), HeaderMap::new(), Json(request))
+        let error = chat_completions(State(state.clone()), None, HeaderMap::new(), Json(request))
             .await
             .expect_err("policy should deny request");
 
@@ -773,6 +918,7 @@ mod tests {
         state.policy_engine.poison_for_test();
         let error = chat_completions(
             State(state),
+            None,
             HeaderMap::new(),
             Json(json!({
                 "model":"example", "messages":[{"role":"user","content":"hello"}]
@@ -798,6 +944,7 @@ mod tests {
         );
         let error = chat_completions(
             State(state),
+            None,
             HeaderMap::new(),
             Json(json!({
                 "model":"example", "messages":[{"role":"user","content":"original"}], "custom":true
@@ -806,6 +953,150 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local mock upstream"]
+    async fn routes_only_eligible_requests_and_checks_concrete_model_denials() {
+        use crate::auth::AuthMode;
+        use axum::{Router, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let upstream = Router::new().route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    assert!(!headers.contains_key("x-garden-api-key"));
+                    let model = body["model"].as_str().unwrap().to_owned();
+                    seen.lock().unwrap().push(model.clone());
+                    if model == "classifier-timeout" {
+                        std::future::pending::<()>().await;
+                    }
+                    if model.starts_with("classifier") {
+                        let content = if model == "classifier-invalid" {
+                            "not JSON"
+                        } else {
+                            "{\"intent\":\"debugging\",\"complexity\":\"high\"}"
+                        };
+                        Json(json!({"choices":[{"message":{"content":content}}]}))
+                    } else {
+                        Json(json!({"model":model}))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            OpenAiCompatibleClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        for (mode, model, classifier, denied_model, expected_status, expected_calls) in [
+            ("off", "baseline", "classifier", "", 200, vec!["baseline"]),
+            (
+                "shadow",
+                "baseline",
+                "classifier",
+                "",
+                200,
+                vec!["classifier", "baseline"],
+            ),
+            ("shadow", "auto", "classifier", "", 400, vec![]),
+            (
+                "active",
+                "baseline",
+                "classifier",
+                "",
+                200,
+                vec!["baseline"],
+            ),
+            (
+                "active",
+                "auto",
+                "classifier",
+                "",
+                200,
+                vec!["classifier", "chosen"],
+            ),
+            (
+                "active",
+                "auto",
+                "classifier",
+                "chosen",
+                403,
+                vec!["classifier"],
+            ),
+            ("active", "auto", "classifier", "auto", 403, vec![]),
+            (
+                "shadow",
+                "baseline",
+                "classifier",
+                "chosen",
+                200,
+                vec!["classifier", "baseline"],
+            ),
+            (
+                "shadow",
+                "baseline",
+                "classifier-invalid",
+                "",
+                200,
+                vec!["classifier-invalid", "baseline"],
+            ),
+            (
+                "active",
+                "auto",
+                "classifier-invalid",
+                "",
+                200,
+                vec!["classifier-invalid", "fallback"],
+            ),
+            (
+                "active",
+                "auto",
+                "classifier-timeout",
+                "",
+                200,
+                vec!["classifier-timeout", "fallback"],
+            ),
+        ] {
+            let rule: StaticPolicy = serde_json::from_value(json!({"name":"debug", "phase":"before_model", "if":{"intent":"debugging"}, "then":{"effect":"route","model":"target"}})).unwrap();
+            let mut rules = vec![rule];
+            if !denied_model.is_empty() {
+                rules.push(serde_json::from_value(json!({"name":"blocked", "phase":"before_input", "if":{"request_json_equals":{"pointer":"/model","value":denied_model}}, "then":{"effect":"deny"}})).unwrap());
+            }
+            let mut state = AppState::new(
+                client.clone(),
+                Default::default(),
+                PolicyEngine::from_policies(rules),
+            )
+            .with_auth_mode(AuthMode::Required);
+            let timeout = if classifier == "classifier-timeout" {
+                80
+            } else {
+                1500
+            };
+            state.routing = serde_yaml::from_str(&format!("mode: {mode}\nclassifier: {classifier}\nclassification_timeout_ms: {timeout}\nclassification_tenants: [tenant]\ndefault: default\nmodels:\n  target: {{id: chosen, context_window: 4096}}\n  default: {{id: fallback, context_window: 4096}}\n")).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer caller"));
+            headers.insert("x-garden-tenant", HeaderValue::from_static("tenant"));
+            let result = chat_completions(
+                State(state),
+                Some(axum::Extension(crate::auth::AuthContext {
+                    key_id: "key".into(),
+                    tenant_id: "tenant".into(),
+                    app_id: "app".into(),
+                })),
+                headers,
+                Json(json!({"model":model,"messages":[{"role":"user","content":"debug"}]})),
+            )
+            .await;
+            let status = result.map_or_else(|error| error.status, |response| response.status());
+            assert_eq!(status.as_u16(), expected_status);
+            assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), expected_calls);
+        }
+        server.abort();
     }
 
     #[test]
@@ -1002,6 +1293,7 @@ mod tests {
     fn deny_action(reason: Option<&str>) -> StaticAction {
         StaticAction::Single(StaticEffect {
             effect: StaticEffectKind::Deny,
+            model: None,
             reason: reason.map(ToOwned::to_owned),
             level: None,
             message: None,

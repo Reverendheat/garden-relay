@@ -14,7 +14,10 @@ pub async fn upsert_policy(
     State(state): State<AppState>,
     Json(policy): Json<StaticPolicy>,
 ) -> Result<(StatusCode, Json<StaticPolicy>), PolicyApiError> {
-    policy.validate().map_err(PolicyApiError::bad_request)?;
+    state
+        .routing
+        .validate_policy(&policy)
+        .map_err(PolicyApiError::bad_request)?;
     let saved = state
         .storage
         .save_scoped_policy(&ScopedPolicy::global(policy.clone()))
@@ -58,9 +61,9 @@ pub async fn upsert_scoped_policy(
         app_id: input.app_id,
         policy: input.policy,
     };
-    policy
-        .policy
-        .validate()
+    state
+        .routing
+        .validate_policy(&policy.policy)
         .map_err(PolicyApiError::bad_request)?;
     let policy = state
         .storage
@@ -244,6 +247,7 @@ mod tests {
             },
             action: StaticAction::Single(StaticEffect {
                 effect: StaticEffectKind::Deny,
+                model: None,
                 reason: Some("Tenant header is required.".to_owned()),
                 level: None,
                 message: None,
