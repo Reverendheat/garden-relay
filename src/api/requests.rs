@@ -15,16 +15,19 @@ pub struct RequestFilters {
 pub async fn list_requests(
     State(state): State<AppState>,
     Query(filters): Query<RequestFilters>,
-) -> Json<Vec<LifecycleSnapshot>> {
+) -> Result<Json<Vec<LifecycleSnapshot>>, StatusCode> {
     let persisted = match filters.tenant_id.as_deref() {
         Some(tenant_id) => state.storage.list_lifecycles_for_tenant(tenant_id),
         None => state.storage.list_lifecycles(),
     };
     match persisted {
-        Ok(snapshots) => Json(snapshots),
+        Ok(snapshots) => Ok(Json(snapshots)),
         Err(error) => {
             tracing::error!("failed to list persisted request lifecycles: {error}");
-            Json(state.lifecycle_store.list())
+            if filters.tenant_id.is_some() {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Ok(Json(state.lifecycle_store.list()))
         }
     }
 }

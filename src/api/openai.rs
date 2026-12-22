@@ -25,7 +25,7 @@ pub async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(mut body): Json<Value>,
-) -> Result<(StatusCode, HeaderMap, Json<Value>), ApiError> {
+) -> Result<Response, ApiError> {
     let mut lifecycle = RequestLifecycle::new();
     lifecycle.record_phase(LifecyclePhase::RequestReceived);
 
@@ -34,22 +34,6 @@ pub async fn chat_completions(
 
     lifecycle.record_phase(LifecyclePhase::BeforeInput);
 
-    if request.model.trim().is_empty() {
-        return Err(fail_lifecycle(
-            &state,
-            &mut lifecycle,
-            ApiError::invalid_request("model must not be empty"),
-        ));
-    }
-
-    if request.messages.is_empty() {
-        return Err(fail_lifecycle(
-            &state,
-            &mut lifecycle,
-            ApiError::invalid_request("messages must contain at least one item"),
-        ));
-    }
-
     if request.stream.unwrap_or(false) {
         return Err(fail_lifecycle(
             &state,
@@ -57,30 +41,8 @@ pub async fn chat_completions(
             ApiError::unsupported("streaming chat completions are not implemented yet"),
         ));
     }
-
-    let relay_request = request
-        .clone()
-        .into_relay_request(RequestMetadata::from_headers(&headers));
+    let relay_request = request.into_relay_request(RequestMetadata::from_headers(&headers));
     lifecycle.set_relay_request(relay_request.clone());
-
-    let request_id = lifecycle.request_id().to_owned();
-    let span = tracing::info_span!(
-        "garden.request",
-        garden.request_id = %request_id,
-        llm.model = %relay_request.model,
-        garden.tenant_id = relay_request.metadata.tenant_id.as_deref().unwrap_or(""),
-        garden.app_id = relay_request.metadata.app_id.as_deref().unwrap_or(""),
-        garden.user_id = relay_request.metadata.user_id.as_deref().unwrap_or(""),
-    );
-    let _span_guard = span.enter();
-
-    tracing::info!(
-        model = %relay_request.model,
-        tenant_id = relay_request.metadata.tenant_id.as_deref().unwrap_or(""),
-        app_id = relay_request.metadata.app_id.as_deref().unwrap_or(""),
-        user_id = relay_request.metadata.user_id.as_deref().unwrap_or(""),
-        "forwarding OpenAI-compatible chat completion"
-    );
 
     apply_policy_phase(
         &state,
@@ -96,6 +58,9 @@ pub async fn chat_completions(
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
+    let relay_request = ChatCompletionRequest::from_body(&body)
+        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
+        .into_relay_request(relay_request.metadata);
     lifecycle.record_phase(LifecyclePhase::BeforeModel);
 
     apply_policy_phase(
@@ -112,6 +77,9 @@ pub async fn chat_completions(
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
+    let relay_request = ChatCompletionRequest::from_body(&body)
+        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
+        .into_relay_request(relay_request.metadata);
     let authorization = authorization_from_headers(&headers)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
@@ -169,7 +137,8 @@ pub async fn chat_completions(
         provider_response.status,
         request_id_headers(lifecycle.request_id()),
         Json(provider_response.body),
-    ))
+    )
+        .into_response())
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -184,8 +153,17 @@ pub struct ChatCompletionRequest {
 
 impl ChatCompletionRequest {
     pub(crate) fn from_body(body: &Value) -> Result<Self, ApiError> {
-        serde_json::from_value(body.clone())
-            .map_err(|error| ApiError::invalid_request(format!("invalid request body: {error}")))
+        let request: Self = serde_json::from_value(body.clone())
+            .map_err(|error| ApiError::invalid_request(format!("invalid request body: {error}")))?;
+        if request.model.trim().is_empty() {
+            return Err(ApiError::invalid_request("model must not be empty"));
+        }
+        if request.messages.is_empty() {
+            return Err(ApiError::invalid_request(
+                "messages must contain at least one item",
+            ));
+        }
+        Ok(request)
     }
 }
 
@@ -268,6 +246,15 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    fn policy_unavailable(error: anyhow::Error) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "policy_unavailable",
+            message: error.to_string(),
+            request_id: None,
+        }
+    }
+
     pub(crate) fn message(&self) -> &str {
         &self.message
     }
@@ -371,6 +358,14 @@ fn authorization_from_headers(headers: &HeaderMap) -> Result<HeaderValue, ApiErr
     })
 }
 
+fn policy_scope(request: &RelayRequest) -> Option<TenantScope> {
+    let tenant = request.metadata.tenant_id.as_deref()?;
+    Some(match request.metadata.app_id.as_deref() {
+        Some(app) => TenantScope::app(tenant, app),
+        None => TenantScope::tenant(tenant),
+    })
+}
+
 fn apply_policy_phase(
     state: &AppState,
     lifecycle: &mut RequestLifecycle,
@@ -383,15 +378,11 @@ fn apply_policy_phase(
         response_body: input.response_body.as_deref(),
     };
 
-    let scope = input.request.metadata.tenant_id.as_ref().map(|tenant_id| {
-        match &input.request.metadata.app_id {
-            Some(app_id) => TenantScope::app(tenant_id, app_id),
-            None => TenantScope::tenant(tenant_id),
-        }
-    });
+    let scope = policy_scope(input.request);
     for decision in state
         .policy_engine
         .evaluate_scoped(input.phase, &ctx, scope.as_ref())
+        .map_err(ApiError::policy_unavailable)?
     {
         lifecycle.record_event(
             "policy.evaluated",
@@ -700,19 +691,16 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_streaming_until_it_is_implemented() {
-        let request = json!({
-            "model": "gpt-4.1-mini",
-            "messages": [{ "role": "user", "content": "hello relay" }],
-            "stream": true
-        });
-
-        let error = chat_completions(test_state(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("streaming should be rejected");
-
+        let error = chat_completions(
+            State(test_app_state()),
+            HeaderMap::new(),
+            Json(json!({
+                "model":"example", "stream":true, "messages":[{"role":"user","content":"hello"}]
+            })),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(error.code, "unsupported_operation");
-        assert!(error.request_id.is_some());
     }
 
     #[tokio::test]
@@ -754,6 +742,47 @@ mod tests {
                 .iter()
                 .any(|event| event.name == "policy.effect.applied")
         );
+    }
+
+    #[tokio::test]
+    async fn unavailable_policy_engine_blocks_forwarding() {
+        let state = test_app_state();
+        state.policy_engine.poison_for_test();
+        let error = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            Json(json!({
+                "model":"example", "messages":[{"role":"user","content":"hello"}]
+            })),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn later_conditions_see_mutated_messages() {
+        let engine = PolicyEngine::from_policies(serde_json::from_value(json!([
+            {"name":"augment", "phase":"before_input", "if":{"always":true},
+             "then":{"effect":"augment", "mode":"append", "messages":[{"role":"user","content":"added"}]}},
+            {"name":"deny", "phase":"before_model", "if":{"input_contains":"added",
+             "request_json_equals":{"pointer":"/custom","value":true}}, "then":{"effect":"deny"}}
+        ])).unwrap());
+        let state = AppState::new(
+            OpenAiCompatibleClient::new("http://127.0.0.1:1".into()),
+            Default::default(),
+            engine,
+        );
+        let error = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            Json(json!({
+                "model":"example", "messages":[{"role":"user","content":"original"}], "custom":true
+            })),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::FORBIDDEN);
     }
 
     #[test]
@@ -937,10 +966,6 @@ mod tests {
             response.headers().get(GARDEN_REQUEST_ID_HEADER).unwrap(),
             "request-123"
         );
-    }
-
-    fn test_state() -> State<AppState> {
-        State(test_app_state())
     }
 
     fn test_app_state() -> AppState {

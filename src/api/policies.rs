@@ -15,14 +15,14 @@ pub async fn upsert_policy(
     Json(policy): Json<StaticPolicy>,
 ) -> Result<(StatusCode, Json<StaticPolicy>), PolicyApiError> {
     policy.validate().map_err(PolicyApiError::bad_request)?;
-    state
+    let saved = state
         .storage
-        .save_policy(&policy)
+        .save_scoped_policy(&ScopedPolicy::global(policy.clone()))
         .map_err(PolicyApiError::internal)?;
     state
         .policy_engine
-        .add_policy(policy.clone())
-        .map_err(PolicyApiError::bad_request)?;
+        .add_scoped_policy(saved)
+        .map_err(PolicyApiError::internal)?;
 
     Ok((StatusCode::CREATED, Json(policy)))
 }
@@ -149,6 +149,70 @@ mod tests {
         assert_eq!(created.name, "require_tenant");
         assert_eq!(policies.len(), 1);
         assert_eq!(policies[0].name, "require_tenant");
+    }
+
+    #[tokio::test]
+    async fn moving_and_renaming_a_policy_replaces_its_persisted_id() {
+        let state = AppState::new(
+            OpenAiCompatibleClient::new("http://127.0.0.1:1".into()),
+            LifecycleStore::default(),
+            PolicyEngine::default(),
+        );
+        let _ = upsert_policy(State(state.clone()), Json(tenant_policy()))
+            .await
+            .unwrap();
+        let id = state
+            .storage
+            .list_scoped_policies()
+            .unwrap()
+            .remove(0)
+            .policy_id;
+        let tenant = state.storage.create_tenant("new scope").unwrap();
+        for policy_id in [Some(id.clone()), None] {
+            let (_, Json(saved)) = upsert_scoped_policy(
+                State(state.clone()),
+                Json(ScopedPolicyInput {
+                    policy_id,
+                    tenant_id: Some(tenant.id.clone()),
+                    app_id: None,
+                    policy: StaticPolicy {
+                        name: "renamed".into(),
+                        ..tenant_policy()
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved.policy_id, id);
+        }
+        let stored = state.storage.list_scoped_policies().unwrap();
+        assert_eq!(stored.len(), 1);
+        for engine in [
+            state.policy_engine.clone(),
+            PolicyEngine::from_scoped_policies(stored),
+        ] {
+            assert!(engine.list_policies().is_empty());
+            let headers = axum::http::HeaderMap::new();
+            let body = serde_json::json!({"model":"example", "messages":[{"role":"user","content":"hello"}]});
+            let request = super::super::openai::ChatCompletionRequest::from_body(&body)
+                .unwrap()
+                .into();
+            let ctx = crate::policy::PolicyContext {
+                headers: &headers,
+                request: &request,
+                request_body: &body,
+                response_body: None,
+            };
+            let decisions = engine
+                .evaluate_scoped(
+                    PolicyPhase::BeforeModel,
+                    &ctx,
+                    Some(&crate::identity::TenantScope::tenant(&tenant.id)),
+                )
+                .unwrap();
+            assert_eq!(decisions.len(), 1);
+            assert_eq!(decisions[0].policy_name, "renamed");
+        }
     }
 
     #[tokio::test]

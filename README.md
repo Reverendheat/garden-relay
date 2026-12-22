@@ -70,7 +70,7 @@ docker run --rm \
 
 The Docker image stores SQLite data at `/data/gardenrelay.db` by default. When running the binary directly with `cargo run`, the default database path is `gardenrelay.db`.
 
-The relay currently supports non-streaming `POST /v1/chat/completions`. Streaming requests return `501` until streaming proxy support is added.
+The relay currently supports non-streaming `POST /v1/chat/completions`. Streaming requests return `501`. If policy evaluation is unavailable, the relay returns `503` rather than forwarding the request. Each policy phase sees request changes made by earlier phases.
 
 ## Request Timelines
 
