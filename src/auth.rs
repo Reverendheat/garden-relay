@@ -88,6 +88,7 @@ pub struct AuthService {
     bootstrap_token: Option<String>,
     operator_session_ttl_seconds: i64,
     failed_attempts: Arc<Mutex<HashMap<String, VecDeque<i64>>>>,
+    blocking_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AuthService {
@@ -97,7 +98,21 @@ impl AuthService {
             bootstrap_token: None,
             operator_session_ttl_seconds: 8 * 60 * 60,
             failed_attempts: Arc::new(Mutex::new(HashMap::new())),
+            blocking_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         }
+    }
+
+    pub async fn run_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(Self) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let slot = self.blocking_slots.clone().try_acquire_owned()?;
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            work(service)
+        })
+        .await?
     }
 
     pub fn with_operator_config(
@@ -379,9 +394,11 @@ pub async fn relay_auth(
             if state.auth.relay_rate_limited(secret) {
                 return Err(record_relay_auth_failure(&state, AuthError::rate_limited()));
             }
+            let secret = secret.to_owned();
             let authenticated = state
                 .auth
-                .authenticate(secret)
+                .run_blocking(move |auth| auth.authenticate(&secret))
+                .await
                 .map_err(|_| AuthError::unavailable())?;
             match authenticated {
                 Some(context) => Some(context),
@@ -438,10 +455,12 @@ pub async fn operator_auth(
         .get("cookie")
         .and_then(|value| value.to_str().ok())
         .and_then(|cookies| cookie_value(cookies, "garden_session"))
-        .ok_or_else(AuthError::unauthorized)?;
+        .ok_or_else(AuthError::unauthorized)?
+        .to_owned();
     let context = state
         .auth
-        .authenticate_operator(secret)
+        .run_blocking(move |auth| auth.authenticate_operator(&secret))
+        .await
         .map_err(|_| AuthError::unavailable())?
         .ok_or_else(AuthError::unauthorized)?;
     request.extensions_mut().insert(context);

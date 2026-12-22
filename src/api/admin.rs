@@ -29,7 +29,8 @@ pub async fn login(
 ) -> Result<(HeaderMap, Json<SessionResponse>), AdminError> {
     let session = state
         .auth
-        .login_operator(&input.token)
+        .run_blocking(move |auth| auth.login_operator(&input.token))
+        .await
         .map_err(|_| AdminError::unauthorized())?;
     let mut headers = HeaderMap::new();
     let secure = if state.session_cookie_secure {
@@ -204,7 +205,10 @@ pub async fn create_key(
 ) -> Result<(StatusCode, Json<CreatedApiKey>), AdminError> {
     let key = state
         .auth
-        .create_api_key(&input.tenant_id, &app_id, &input.name, input.expires_at)
+        .run_blocking(move |auth| {
+            auth.create_api_key(&input.tenant_id, &app_id, &input.name, input.expires_at)
+        })
+        .await
         .map_err(AdminError::bad_request)?;
     Ok((StatusCode::CREATED, Json(key)))
 }
@@ -244,7 +248,8 @@ pub async fn create_operator(
         Json(
             state
                 .auth
-                .create_operator(&input.name)
+                .run_blocking(move |auth| auth.create_operator(&input.name))
+                .await
                 .map_err(AdminError::bad_request)?,
         ),
     ))
