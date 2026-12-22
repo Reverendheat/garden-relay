@@ -8,6 +8,7 @@ use crate::{
     config::Config,
     domain::{Message, MessageContent, MessageRole},
     provider::openai_compatible::OpenAiCompatibleClient,
+    routing::RoutingConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,16 +56,55 @@ pub struct Classified {
 }
 
 fn user_turns(messages: &[Message]) -> Vec<String> {
-    // shortcut: only the latest two user turns, expand when evaluation shows missing context.
-    let mut turns: Vec<_> = messages
+    let mut recent = messages
         .iter()
         .rev()
         .filter(|m| m.role == MessageRole::User)
-        .take(2)
-        .map(|m| m.content.text().chars().take(2_000).collect::<String>())
-        .collect();
-    turns.reverse();
+        .take(8)
+        .map(|m| m.content.text().chars().take(2_000).collect::<String>());
+    let Some(latest) = recent.next() else {
+        return Vec::new();
+    };
+    let mut turns = Vec::with_capacity(2);
+    if let Some(task) = recent
+        .take(if is_continuation(&latest) { 7 } else { 1 })
+        .find(|text| !text.trim().is_empty() && !is_continuation(text))
+    {
+        turns.push(task);
+    }
+    turns.push(latest);
     turns
+}
+
+// shortcut: skip common brief English continuations; extend using mislabeled fixtures.
+fn is_continuation(text: &str) -> bool {
+    let text = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    matches!(
+        text.as_str(),
+        "go ahead"
+            | "yes"
+            | "okay"
+            | "ok"
+            | "continue"
+            | "do it"
+            | "proceed"
+            | "try again"
+            | "do that"
+            | "please do"
+    ) || (text.split_whitespace().count() <= 6
+        && [
+            "first one",
+            "second one",
+            "third one",
+            "other one",
+            "that one",
+            "last one",
+        ]
+        .iter()
+        .any(|phrase| text.ends_with(phrase)))
 }
 
 pub async fn classify(
@@ -112,6 +152,25 @@ pub async fn classify(
     })
 }
 
+fn evaluation_settings(
+    file: Option<&std::path::Path>,
+    model_override: Option<String>,
+    timeout_override: Option<u64>,
+) -> anyhow::Result<(String, Duration)> {
+    let routing = file.map(RoutingConfig::from_file).transpose()?;
+    let model = model_override
+        .or_else(|| routing.as_ref().map(|r| r.classifier.clone()))
+        .unwrap_or_default();
+    let timeout = timeout_override
+        .or_else(|| routing.map(|r| r.classification_timeout_ms))
+        .unwrap_or(1_500);
+    anyhow::ensure!(
+        !model.trim().is_empty() && model != "auto" && timeout > 0,
+        "configure a classifier and positive timeout in the routing file or with GARDEN_RELAY_EVAL_MODEL and GARDEN_RELAY_EVAL_TIMEOUT_MS"
+    );
+    Ok((model, Duration::from_millis(timeout)))
+}
+
 pub async fn evaluate(config: &Config, path: &str) -> anyhow::Result<()> {
     #[derive(Deserialize)]
     struct Fixture {
@@ -119,7 +178,15 @@ pub async fn evaluate(config: &Config, path: &str) -> anyhow::Result<()> {
         expected: Classification,
     }
 
-    let model = std::env::var("GARDEN_RELAY_EVAL_MODEL")?;
+    let (model, timeout) = evaluation_settings(
+        config.routing_file.as_deref(),
+        std::env::var("GARDEN_RELAY_EVAL_MODEL").ok(),
+        std::env::var("GARDEN_RELAY_EVAL_TIMEOUT_MS")
+            .ok()
+            .map(|s| s.parse())
+            .transpose()?,
+    )?;
+    println!("Classifier: {model}; timeout: {}ms", timeout.as_millis());
     let mut bearer = HeaderValue::from_str(&format!(
         "Bearer {}",
         std::env::var("GARDEN_RELAY_EVAL_API_KEY")?
@@ -150,15 +217,7 @@ pub async fn evaluate(config: &Config, path: &str) -> anyhow::Result<()> {
             .collect();
         total += 1;
         let start = Instant::now();
-        if let Ok(result) = classify(
-            &client,
-            bearer.clone(),
-            &model,
-            Duration::from_millis(1_500),
-            &messages,
-        )
-        .await
-        {
+        if let Ok(result) = classify(&client, bearer.clone(), &model, timeout, &messages).await {
             intents += usize::from(result.classification.intent == fixture.expected.intent);
             complexities +=
                 usize::from(result.classification.complexity == fixture.expected.complexity);
@@ -197,6 +256,37 @@ mod tests {
             user_turns(&messages),
             ["previous".to_owned(), "x".repeat(2_000)]
         );
+    }
+
+    #[test]
+    fn follow_ups_retain_the_task_without_including_intermediate_turns() {
+        let messages = [
+            "Investigate intermittent database deadlocks",
+            "Check the second one.",
+            "Go ahead.",
+        ]
+        .map(|text| Message {
+            role: MessageRole::User,
+            content: MessageContent::Text(text.into()),
+        });
+        assert_eq!(
+            user_turns(&messages),
+            ["Investigate intermittent database deadlocks", "Go ahead."]
+        );
+    }
+
+    #[test]
+    fn evaluation_reuses_routing_settings_unless_overridden() {
+        let file = Some(std::path::Path::new("examples/routing.yaml"));
+        assert_eq!(
+            evaluation_settings(file, None, None).unwrap(),
+            ("small-structured".into(), Duration::from_millis(1500))
+        );
+        assert_eq!(
+            evaluation_settings(file, Some("alternative".into()), Some(750)).unwrap(),
+            ("alternative".into(), Duration::from_millis(750))
+        );
+        assert!(evaluation_settings(file, None, Some(0)).is_err());
     }
 
     #[test]

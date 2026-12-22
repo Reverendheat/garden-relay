@@ -49,6 +49,20 @@ struct Target {
     context_window: usize,
 }
 
+// shortcut: use a provider-neutral estimate until model-specific tokenizers are available.
+fn text_tokens(text: &str) -> u64 {
+    let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
+    ascii.div_ceil(3) + text.chars().filter(|c| !c.is_ascii()).count() as u64
+}
+
+fn json_tokens(value: &Value) -> u64 {
+    if let Some(text) = value.as_str() {
+        text_tokens(text)
+    } else {
+        text_tokens(&value.to_string())
+    }
+}
+
 impl Target {
     fn accepts(&self, body: &Value) -> bool {
         if body
@@ -72,8 +86,22 @@ impl Target {
             || body
                 .get("tool_choice")
                 .is_some_and(|v| !v.is_null() && v != "none");
-        let mut vision = false;
+        let mut input = 3u64;
+        for key in ["tools", "functions", "tool_choice", "response_format"] {
+            if let Some(value) = body.get(key) {
+                input += json_tokens(value);
+            }
+        }
         for message in messages {
+            input += 4; // Role and message boundaries.
+            for key in ["name", "tool_calls", "tool_call_id", "function_call"] {
+                if let Some(value) = message.get(key) {
+                    input += json_tokens(value);
+                }
+            }
+            if let Some(content) = message["content"].as_str() {
+                input += text_tokens(content);
+            }
             tools |= message["role"] == "tool"
                 || message["role"] == "function"
                 || message.get("tool_calls").is_some()
@@ -85,8 +113,14 @@ impl Target {
                 .flatten()
             {
                 match part["type"].as_str() {
-                    Some("text") => (),
-                    Some("image_url") => vision = true,
+                    Some("text") => input += text_tokens(part["text"].as_str().unwrap_or_default()),
+                    Some("image_url") if self.vision => {
+                        input += if part["image_url"]["detail"] == "low" {
+                            128
+                        } else {
+                            1024
+                        };
+                    }
                     _ => return false,
                 }
             }
@@ -99,12 +133,10 @@ impl Target {
             .as_u64()
             .or_else(|| body["max_tokens"].as_u64())
             .unwrap_or(1024);
-        // shortcut: serialized bytes overestimate text tokens; use exact tokenization if this rejects too many requests.
         (!tools || self.tools)
-            && (!vision || self.vision)
             && (!stream || self.streaming)
             && (!structured || self.structured_output)
-            && (body.to_string().len() as u64).saturating_add(output) <= self.context_window as u64
+            && input.saturating_add(output) <= self.context_window as u64
     }
 }
 
@@ -136,6 +168,10 @@ pub fn check_resolved_model(
 }
 
 impl RoutingConfig {
+    pub fn from_file(file: &Path) -> anyhow::Result<Self> {
+        Ok(serde_yaml::from_str(&std::fs::read_to_string(file)?)?)
+    }
+
     pub fn load(
         file: Option<&Path>,
         auth: AuthMode,
@@ -144,7 +180,7 @@ impl RoutingConfig {
         let Some(file) = file else {
             return Ok(Self::default());
         };
-        let config: Self = serde_yaml::from_str(&std::fs::read_to_string(file)?)?;
+        let config = Self::from_file(file)?;
         anyhow::ensure!(
             (config.credentials == Credentials::Managed) == managed.is_some(),
             "routing credentials do not match configured provider credentials"
@@ -293,6 +329,24 @@ mod tests {
                 .model,
             "small"
         );
+    }
+
+    #[test]
+    fn context_accounts_for_tools_and_images_without_charging_for_base64_bytes() {
+        let target = Target {
+            id: "test".into(),
+            context_window: 8192,
+            tools: true,
+            vision: true,
+            ..Target::default()
+        };
+        let mut body = json!({"messages":[{"role":"user","content":[
+            {"type":"text","text":"a long example sentence. ".repeat(450)},
+            {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", "x".repeat(50000))}}
+        ]}], "max_tokens": 512});
+        assert!(target.accepts(&body));
+        body["tools"] = json!([{"type":"function", "function":{"description":"large tool definition ".repeat(2000)}}]);
+        assert!(!target.accepts(&body));
     }
 
     #[test]

@@ -74,7 +74,7 @@ The Docker image stores SQLite data at `/data/gardenrelay.db` by default. When r
 
 ## Classifier evaluation
 
-Run `cargo run --locked -- eval-classifier [path/to/fixtures.jsonl]` with `OPENAI_BASE_URL`, `GARDEN_RELAY_EVAL_MODEL` and `GARDEN_RELAY_EVAL_API_KEY` set for an approved upstream. This opt-in command sends fixture turns to that upstream; by default it uses the synthetic fixtures in `evals/classification.jsonl`. It reports intent and complexity agreement, fallbacks, average latency and reported tokens. Label agreement is not evidence of routing quality.
+Run `cargo run --locked -- eval-classifier [path/to/fixtures.jsonl]` with `OPENAI_BASE_URL`, `GARDEN_RELAY_ROUTING_FILE` and a dedicated `GARDEN_RELAY_EVAL_API_KEY` for an approved upstream. Evaluation reads `classifier` and `classification_timeout_ms` from that file. Set `GARDEN_RELAY_EVAL_MODEL` or `GARDEN_RELAY_EVAL_TIMEOUT_MS` to override either setting. Without a file, supply the model explicitly; the timeout defaults to 1500 ms. This opt-in command sends fixture turns to that upstream; by default it uses the synthetic fixtures in `evals/classification.jsonl`. It reports intent and complexity agreement, fallbacks, average latency and reported tokens. Label agreement is not evidence of routing quality.
 
 ## Request Timelines
 
@@ -131,17 +131,17 @@ curl http://127.0.0.1:8080/v1/playground/evaluate \
 
 The routing file (`GARDEN_RELAY_ROUTING_FILE`, see `examples/routing.yaml`) defines model aliases and capabilities independently of provider model IDs. Keep it outside the policy directory. The Playground accepts sample `classification` JSON to preview an individual `before_model` route policy without making an upstream call. For live selection, an app rule takes precedence over a tenant rule, then a global rule; within one scope the first matching name alphabetically wins. The model still must pass enforcement rules.
 
-Start in `off` with an explicit upstream model. To try routing, set `GARDEN_RELAY_AUTH_MODE=required`, authenticate callers with relay keys and add only approved tenant IDs to `classification_tenants`. The classifier receives up to two user text turns and calls the configured upstream with the same provider credential source as completion. In managed mode, set `credentials: managed` and configure the dedicated upstream key and approved model IDs (see [authentication](docs/authentication.md)).
+Start in `off` with an explicit upstream model. To try routing, set `GARDEN_RELAY_AUTH_MODE=required`, authenticate callers with relay keys and add only approved tenant IDs to `classification_tenants`. The classifier receives the latest user text and at most one earlier user turn (2,000 characters each). For brief follow-ups such as “go ahead”, the relay searches back up to seven user turns for the task, skipping common English acknowledgments. System, assistant and tool messages are excluded. The classifier uses the same upstream credential source as completion. In managed mode, set `credentials: managed` and configure the dedicated upstream key and approved model IDs (see [authentication](docs/authentication.md)).
 
-1. Restart with `mode: shadow`; keep requesting the explicit baseline model. Check `classification.*` and `route.*` in the request timeline. `auto` is rejected in this mode.
-2. Compare actual task results on approved samples before enabling `active`. Restart with `mode: active`, then request `model: auto`. Explicit IDs still bypass classification. A missing or unusable classification uses the permitted, compatible default or rejects the request.
+1. Restart with `mode: shadow`; keep requesting the explicit baseline model. The relay simulates `auto` on a separate copy of the request, including model-specific policy conditions. Check `classification.*` and `route.*` in the request timeline. `auto` is rejected in this mode.
+2. Compare actual task results on approved samples before enabling `active`. Restart with `mode: active`, then request `model: auto`. Explicit IDs still bypass classification. For `auto`, the relay checks policies again with the resolved model ID and applies newly matched effects, such as disabling tools, without repeating previously applied mutations. A missing or unusable classification uses the permitted, compatible default or rejects the request.
 3. To roll back, switch callers back to an explicit upstream model and restart with `mode: off`. Keep the routing file if stored route rules still reference its aliases. No database rollback is necessary.
 
 ## Use with Pi
 
 Merge [`examples/pi/models.json`](examples/pi/models.json) into `~/.pi/agent/models.json`. Replace `general-chat` with an actual upstream model that supports streaming and tools. Set `GARDEN_RELAY_PI_KEY` to your relay key and `GARDEN_RELAY_PI_UPSTREAM_KEY` to the caller's provider bearer token in passthrough mode. For managed credentials, replace the latter reference with a non-secret placeholder and set `authHeader` to `false`; the relay uses its own configured upstream key.
 
-In Pi, choose `garden-relay/<baseline-model>` for shadow testing and `garden-relay/auto` only after enabling active routing. Start with text only, and adjust Pi's context/output limits no higher than those supported by your configured routes; the relay applies a conservative byte-based budget for automatic routing. Test a read-only tool call, a short follow-up (such as “go ahead”), and a cancellation. Inspect the relay timeline to verify what was selected and how the stream ended.
+In Pi, choose `garden-relay/<baseline-model>` for shadow testing and `garden-relay/auto` only after enabling active routing. Start with text only, and adjust Pi's context/output limits no higher than those supported by your configured routes; the routing estimate includes messages, tools, response schemas and requested output (default 1,024 tokens). It estimates one token per three ASCII characters, one per non-ASCII character, and 128 tokens per low-detail image or 1,024 otherwise, independent of base64 length. This is not an exact provider token count. Test a read-only tool call, a short follow-up (such as “go ahead”), and a cancellation. Inspect the relay timeline to verify what was selected and how the stream ended.
 
 ## Policies
 
@@ -193,7 +193,7 @@ Authorization: Bearer <provider-key>
 X-Garden-User: user_123
 ```
 
-The relay key determines the tenant and app. Authenticated callers cannot override them with `X-Garden-Tenant` or `X-Garden-App`. If `X-Garden-User` is supplied, it must identify an active user in the authenticated tenant. Provider authorization continues to be forwarded without being persisted.
+The relay key determines the tenant and app. Authenticated callers cannot override them with `X-Garden-Tenant` or `X-Garden-App`. If `X-Garden-User` is supplied, it must identify an active user in the authenticated tenant. In passthrough mode the relay forwards the caller's provider authorization without persisting it. In managed mode the relay substitutes its dedicated key; the allowlist must include both classifier and completion models.
 
 Configure rollout behavior with `GARDEN_RELAY_AUTH_MODE`:
 
@@ -215,7 +215,7 @@ Garden Relay does not own human approval or workflow resume loops. Policies can 
 
 ## Roadmap
 
-Planned areas:
+Scoped intent routing, shadow evaluation, and streaming for Pi are implemented for a single OpenAI-compatible upstream. Remaining work:
 
 | Area | Goal |
 | --- | --- |
