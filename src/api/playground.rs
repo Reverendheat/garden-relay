@@ -141,6 +141,7 @@ pub async fn evaluate_policy(
         return Ok(Json(PlaygroundEvaluationResponse {
             matched,
             decision: PolicyDecision {
+                policy_id: "draft".into(),
                 policy_name,
                 phase,
                 matched,
