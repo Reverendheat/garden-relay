@@ -1,0 +1,16 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "garden-relay": {
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "$GARDEN_RELAY_PI_UPSTREAM_KEY",
+      "authHeader": true,
+      "headers": { "x-garden-api-key": "$GARDEN_RELAY_PI_KEY" },
+      "models": [
+        { "id": "general-chat", "name": "Garden Relay baseline", "input": ["text"], "contextWindow": 2048, "maxTokens": 1024 },
+        { "id": "auto", "name": "Garden Relay auto", "input": ["text"], "contextWindow": 2048, "maxTokens": 1024 }
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@ pub struct Config {
     pub session_cookie_secure: bool,
     pub connect_timeout: Duration,
     pub completion_timeout: Duration,
+    pub stream_idle_timeout: Duration,
     pub capture_content: bool,
     pub retention_seconds: Option<i64>,
     pub managed_models: Option<String>,
@@ -79,6 +80,7 @@ impl Config {
         Ok(Self {
             connect_timeout: timeout_from_env("GARDEN_RELAY_CONNECT_TIMEOUT_MS", 5_000)?,
             completion_timeout: timeout_from_env("GARDEN_RELAY_COMPLETION_TIMEOUT_MS", 120_000)?,
+            stream_idle_timeout: timeout_from_env("GARDEN_RELAY_STREAM_IDLE_TIMEOUT_MS", 30_000)?,
             capture_content: env::var("GARDEN_RELAY_CAPTURE_CONTENT")
                 .ok()
                 .map(|v| v.parse())

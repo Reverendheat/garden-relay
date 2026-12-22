@@ -8,6 +8,7 @@ pub mod openai;
 pub mod playground;
 pub mod policies;
 pub mod requests;
+mod stream;
 pub mod ui;
 
 pub fn router(state: AppState) -> Router {

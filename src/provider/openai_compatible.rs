@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -53,6 +53,31 @@ impl OpenAiCompatibleClient {
             .await
             .map_err(ProviderError::request)?;
         read_json(response).await
+    }
+
+    pub async fn start_stream(
+        &self,
+        authorization: HeaderValue,
+        body: &Value,
+    ) -> Result<reqwest::Response, ProviderError> {
+        tokio::time::timeout(
+            self.completion_timeout,
+            self.request(authorization, body)
+                .header(ACCEPT, "text/event-stream")
+                .send(),
+        )
+        .await
+        .map_err(|_| ProviderError::deadline())?
+        .map_err(ProviderError::request)
+    }
+
+    pub async fn read_stream_error(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<ProviderJsonResponse, ProviderError> {
+        tokio::time::timeout(self.completion_timeout, read_json(response))
+            .await
+            .map_err(|_| ProviderError::deadline())?
     }
 
     fn request(&self, authorization: HeaderValue, body: &Value) -> reqwest::RequestBuilder {

@@ -25,6 +25,7 @@ pub struct AppState {
     pub session_cookie_secure: bool,
     pub managed_provider: Option<ManagedProvider>,
     pub routing: RoutingConfig,
+    pub stream_idle_timeout: std::time::Duration,
     capture_content: bool,
     retention_seconds: Option<i64>,
 }
@@ -102,6 +103,7 @@ impl AppState {
         state.capture_content = config.capture_content;
         state.retention_seconds = config.retention_seconds;
         state.routing = routing;
+        state.stream_idle_timeout = config.stream_idle_timeout;
         state.managed_provider = managed_provider;
         state.expire_lifecycles()?;
         Ok(state)
@@ -138,6 +140,7 @@ impl AppState {
             session_cookie_secure: false,
             managed_provider: None,
             routing: RoutingConfig::default(),
+            stream_idle_timeout: std::time::Duration::from_secs(30),
             capture_content: false,
             retention_seconds: None,
         }
