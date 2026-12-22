@@ -180,6 +180,37 @@ impl PolicyEngine {
         Ok(selected.map(|(_, route)| route))
     }
 
+    pub fn blocks_stream(
+        &self,
+        ctx: &PolicyContext<'_>,
+        scope: Option<&TenantScope>,
+        resolve_model: bool,
+    ) -> anyhow::Result<bool> {
+        let policies = self
+            .policies
+            .read()
+            .map_err(|_| anyhow::anyhow!("policy store unavailable"))?;
+        Ok(policies.iter().any(|scoped| {
+            if !scoped.applies_to(scope)
+                || !matches!(
+                    scoped.policy.phase,
+                    PolicyPhase::AfterModel | PolicyPhase::BeforeResponse
+                )
+            {
+                return false;
+            }
+            let mut condition = scoped.policy.condition.clone();
+            condition.response_contains = None;
+            condition.response_json_equals = None;
+            if resolve_model {
+                condition.model = None;
+                condition.request_json_equals = None;
+            }
+            condition.always = condition.always.or(Some(true));
+            condition.matches(ctx)
+        }))
+    }
+
     pub fn deny_resolved_model(
         &self,
         ctx: &PolicyContext<'_>,

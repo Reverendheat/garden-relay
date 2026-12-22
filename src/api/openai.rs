@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    api::stream,
     auth::AuthContext,
     classification::{self, Intent},
     domain::{
@@ -136,13 +137,7 @@ pub async fn chat_completions(
 
     lifecycle.record_phase(LifecyclePhase::BeforeInput);
 
-    if request.stream.unwrap_or(false) {
-        return Err(fail_lifecycle(
-            &state,
-            &mut lifecycle,
-            ApiError::unsupported("streaming chat completions are not implemented yet"),
-        ));
-    }
+    let streaming = request.stream.unwrap_or(false);
     let relay_request = request.into_relay_request(RequestMetadata::from_headers(&headers));
     lifecycle.set_relay_request(relay_request.clone());
 
@@ -224,6 +219,10 @@ pub async fn chat_completions(
         request_body: &body,
         response_body: None,
     };
+    if streaming {
+        ensure_stream_allowed(&state, &ctx, auto)
+            .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+    }
     if let Some(auth) = routing_auth
         && (auto || mode == RoutingMode::Shadow)
     {
@@ -247,11 +246,54 @@ pub async fn chat_completions(
         "provider_call_started",
         serde_json::json!({ "provider": "openai_compatible" }),
     );
-    let mut provider_response = state
-        .openai
-        .chat_completions(authorization, &body)
-        .await
-        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, ApiError::provider(error)))?;
+    let mut provider_response = if streaming {
+        let upstream = state
+            .openai
+            .start_stream(authorization, &body)
+            .await
+            .map_err(|error| fail_lifecycle(&state, &mut lifecycle, ApiError::provider(error)))?;
+        if upstream.status().is_success() {
+            let sse = upstream
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|content_type| {
+                    content_type
+                        .split(';')
+                        .next()
+                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+                });
+            if !sse {
+                return Err(fail_lifecycle(
+                    &state,
+                    &mut lifecycle,
+                    ApiError::provider(ProviderError {
+                        status: StatusCode::BAD_GATEWAY,
+                        message: "upstream did not return an event stream".into(),
+                    }),
+                ));
+            }
+            ensure_stream_allowed(
+                &state,
+                &PolicyContext {
+                    headers: &headers,
+                    request: &relay_request,
+                    request_body: &body,
+                    response_body: None,
+                },
+                false,
+            )
+            .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+            lifecycle.record_event("stream_started", serde_json::json!({}));
+            let headers = request_id_headers(lifecycle.request_id());
+            let idle = state.stream_idle_timeout;
+            return Ok(stream::relay(upstream, state, lifecycle, headers, idle));
+        }
+        state.openai.read_stream_error(upstream).await
+    } else {
+        state.openai.chat_completions(authorization, &body).await
+    }
+    .map_err(|error| fail_lifecycle(&state, &mut lifecycle, ApiError::provider(error)))?;
     lifecycle.record_event(
         "provider_call_completed",
         serde_json::json!({ "status_code": provider_response.status.as_u16() }),
@@ -427,15 +469,6 @@ impl ApiError {
         }
     }
 
-    fn unsupported(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::NOT_IMPLEMENTED,
-            code: "unsupported_operation",
-            message: message.into(),
-            request_id: None,
-        }
-    }
-
     fn authentication(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
@@ -515,6 +548,24 @@ fn authorization_from_headers(headers: &HeaderMap) -> Result<HeaderValue, ApiErr
             "Authorization header is required; Garden Relay forwards provider keys and does not store them",
         )
     })
+}
+
+fn ensure_stream_allowed(
+    state: &AppState,
+    ctx: &PolicyContext<'_>,
+    auto: bool,
+) -> Result<(), ApiError> {
+    let scope = policy_scope(ctx.request);
+    if state
+        .policy_engine
+        .blocks_stream(ctx, scope.as_ref(), auto)
+        .map_err(ApiError::policy_unavailable)?
+    {
+        return Err(ApiError::invalid_request(
+            "a response policy requires a non-streaming request; retry with stream: false",
+        ));
+    }
+    Ok(())
 }
 
 fn policy_scope(request: &RelayRequest) -> Option<TenantScope> {
@@ -857,18 +908,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_streaming_until_it_is_implemented() {
-        let error = chat_completions(
-            State(test_app_state()),
-            None,
-            HeaderMap::new(),
-            Json(json!({
-                "model":"example", "stream":true, "messages":[{"role":"user","content":"hello"}]
-            })),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.status, StatusCode::NOT_IMPLEMENTED);
+    async fn rejects_streaming_when_response_policy_needs_output() {
+        let policy: StaticPolicy = serde_json::from_value(json!({
+            "name":"check_output", "phase":"before_response", "if":{"response_contains":"sensitive"}, "then":{"effect":"deny"}
+        })).unwrap();
+        let state = AppState::new(
+            OpenAiCompatibleClient::new("http://127.0.0.1:1".into()),
+            Default::default(),
+            PolicyEngine::from_policies(vec![policy]),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer example"));
+        let request = json!({
+            "model": "gpt-4.1-mini",
+            "messages": [{ "role": "user", "content": "hello relay" }],
+            "stream": true
+        });
+
+        let error = chat_completions(State(state.clone()), None, headers, Json(request))
+            .await
+            .expect_err("streaming should be rejected");
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert!(error.message().contains("stream: false"));
+        let snapshot = state
+            .lifecycle_store
+            .get(error.request_id.as_deref().unwrap())
+            .unwrap();
+        assert!(
+            !snapshot
+                .events
+                .iter()
+                .any(|event| event.name == "provider_call_started")
+        );
     }
 
     #[tokio::test]
@@ -1095,6 +1166,119 @@ mod tests {
             let status = result.map_or_else(|error| error.status, |response| response.status());
             assert_eq!(status.as_u16(), expected_status);
             assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), expected_calls);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local mock upstream"]
+    async fn streams_tool_deltas_and_records_one_outcome_per_request() {
+        use axum::{
+            Router,
+            body::{Body, Bytes},
+            routing::post,
+        };
+        use futures_util::StreamExt;
+        use std::{io, sync::Arc, time::Duration};
+        use tokio::sync::Notify;
+
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let upstream = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let gate = gate.clone();
+            async move {
+                let model = body["model"].as_str().unwrap();
+                if model == "rejected" {
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{"message":"rate limit"}}))).into_response();
+                }
+                let scenario = match model { "eof" => "eof", "idle" | "disconnect" => "wait", _ => "done" };
+                let data = futures_util::stream::unfold((0, scenario, gate), |(part, scenario, gate)| async move {
+                    let chunk = match part {
+                        0 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n",
+                        1 if scenario == "done" => { gate.notified().await; "data: [DO" },
+                        2 if scenario == "done" => "NE]\n\n",
+                        1 if scenario == "wait" => std::future::pending::<&str>().await,
+                        _ => return None,
+                    };
+                    Some((Ok::<_, io::Error>(Bytes::from_static(chunk.as_bytes())), (part + 1, scenario, gate)))
+                });
+                ([("content-type", "text/event-stream")], Body::from_stream(data)).into_response()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            OpenAiCompatibleClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let mut state = AppState::new(client, Default::default(), PolicyEngine::default());
+        state.stream_idle_timeout = Duration::from_millis(150);
+        for (model, expected) in [
+            ("done", "stream_completed"),
+            ("eof", "stream_incomplete_eof"),
+            ("idle", "stream_idle_timeout"),
+            ("disconnect", "stream_client_disconnected"),
+            ("rejected", "request_completed"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer caller"));
+            let response = chat_completions(State(state.clone()), None, headers, Json(json!({"model":model,"stream":true,"messages":[
+                {"role":"user","content":"Read the file"},
+                {"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"read","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call","content":"read-only result"},
+                {"role":"user","content":"Go ahead"}
+            ]}))).await.unwrap();
+            let id = response.headers()[GARDEN_REQUEST_ID_HEADER]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            if model == "rejected" {
+                assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+                assert_eq!(response.headers()["content-type"], "application/json");
+            } else {
+                assert_eq!(response.headers()["content-type"], "text/event-stream");
+                let mut body = response.into_body().into_data_stream();
+                let first = body.next().await.unwrap().unwrap();
+                assert!(String::from_utf8_lossy(&first).contains("tool_calls"));
+                assert!(state.lifecycle_store.get(&id).is_none());
+                match model {
+                    "done" => {
+                        release.notify_one();
+                        let mut remaining = Vec::new();
+                        while let Some(chunk) = body.next().await {
+                            remaining.extend_from_slice(&chunk.unwrap());
+                        }
+                        assert_eq!(remaining, b"data: [DONE]\n\n");
+                    }
+                    "eof" | "idle" => assert!(body.next().await.unwrap().is_err()),
+                    _ => drop(body),
+                }
+            }
+            let snapshot = state.lifecycle_store.get(&id).unwrap();
+            assert_eq!(
+                snapshot
+                    .events
+                    .iter()
+                    .filter(|event| event.name == expected)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                snapshot
+                    .events
+                    .iter()
+                    .filter(|event| matches!(
+                        event.name.as_str(),
+                        "request_completed" | "request_failed"
+                    ))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                snapshot
+                    .events
+                    .iter()
+                    .any(|event| event.name == "stream_first_token"),
+                model != "rejected"
+            );
         }
         server.abort();
     }

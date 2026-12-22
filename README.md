@@ -70,7 +70,7 @@ docker run --rm \
 
 The Docker image stores SQLite data at `/data/gardenrelay.db` by default. When running the binary directly with `cargo run`, the default database path is `gardenrelay.db`.
 
-The relay currently supports non-streaming `POST /v1/chat/completions`. Streaming requests return `501`. If policy evaluation is unavailable, the relay returns `503` rather than forwarding the request. Each policy phase sees request changes made by earlier phases.
+`POST /v1/chat/completions` supports JSON responses and OpenAI-compatible SSE (`stream: true`). If an applicable response-phase rule could match, the relay rejects streaming before calling upstream and tells the client to retry with `stream: false`. For `auto`, that preflight check is conservative because the concrete model is not known yet. If policy evaluation is unavailable, the relay returns `503` instead of forwarding. Each policy phase sees request changes made by earlier phases.
 
 ## Classifier evaluation
 
@@ -87,7 +87,7 @@ curl http://127.0.0.1:8080/v1/requests/{request_id}/timeline
 
 They are stored at `GARDEN_RELAY_DATABASE_PATH`. A bounded in-memory cache keeps the most recent requests; change its size with `GARDEN_RELAY_LIFECYCLE_STORE_CAPACITY`. New snapshots omit messages and caller-supplied provider metadata unless `GARDEN_RELAY_CAPTURE_CONTENT=true`. Old snapshots are not rewritten: restrict access to the old database and backups, or start with a new database if previous captures are no longer needed. Set `GARDEN_RELAY_RETENTION_SECONDS` to expire old records at startup and on timeline reads or writes. Retention is disabled by default and does not affect backups.
 
-Upstream deadlines: `GARDEN_RELAY_CONNECT_TIMEOUT_MS` defaults to `5000` and `GARDEN_RELAY_COMPLETION_TIMEOUT_MS` defaults to `120000`.
+Upstream deadlines: `GARDEN_RELAY_CONNECT_TIMEOUT_MS` defaults to `5000`; `GARDEN_RELAY_COMPLETION_TIMEOUT_MS` defaults to `120000` (whole JSON completion, or waiting for stream headers); `GARDEN_RELAY_STREAM_IDLE_TIMEOUT_MS` defaults to `30000` between stream chunks. Streams are audited as complete when `[DONE]` arrives. A premature EOF, upstream interruption, idle timeout, or client disconnect is recorded separately.
 
 ## Local Admin UI
 
@@ -136,6 +136,12 @@ Start in `off` with an explicit upstream model. To try routing, set `GARDEN_RELA
 1. Restart with `mode: shadow`; keep requesting the explicit baseline model. Check `classification.*` and `route.*` in the request timeline. `auto` is rejected in this mode.
 2. Compare actual task results on approved samples before enabling `active`. Restart with `mode: active`, then request `model: auto`. Explicit IDs still bypass classification. A missing or unusable classification uses the permitted, compatible default or rejects the request.
 3. To roll back, switch callers back to an explicit upstream model and restart with `mode: off`. Keep the routing file if stored route rules still reference its aliases. No database rollback is necessary.
+
+## Use with Pi
+
+Merge [`examples/pi/models.json`](examples/pi/models.json) into `~/.pi/agent/models.json`. Replace `general-chat` with an actual upstream model that supports streaming and tools. Set `GARDEN_RELAY_PI_KEY` to your relay key and `GARDEN_RELAY_PI_UPSTREAM_KEY` to the caller's provider bearer token in passthrough mode. For managed credentials, replace the latter reference with a non-secret placeholder and set `authHeader` to `false`; the relay uses its own configured upstream key.
+
+In Pi, choose `garden-relay/<baseline-model>` for shadow testing and `garden-relay/auto` only after enabling active routing. Start with text only, and adjust Pi's context/output limits no higher than those supported by your configured routes; the relay applies a conservative byte-based budget for automatic routing. Test a read-only tool call, a short follow-up (such as “go ahead”), and a cancellation. Inspect the relay timeline to verify what was selected and how the stream ended.
 
 ## Policies
 

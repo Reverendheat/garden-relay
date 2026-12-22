@@ -283,6 +283,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "futures-util",
  "reqwest",
  "rusqlite",
  "serde",
