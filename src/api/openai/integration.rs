@@ -215,7 +215,7 @@ async fn streams_tool_deltas_and_records_one_outcome_per_request() {
         ("eof", "stream_incomplete_eof"),
         ("idle", "stream_idle_timeout"),
         ("disconnect", "stream_client_disconnected"),
-        ("rejected", "request_completed"),
+        ("rejected", "request_failed"),
     ] {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer caller"));
