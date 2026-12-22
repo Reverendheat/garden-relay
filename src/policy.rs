@@ -53,6 +53,7 @@ impl PolicyEngine {
         Ok(Self::from_policies(policies))
     }
 
+    #[cfg(test)]
     pub fn add_policy(&self, policy: StaticPolicy) -> anyhow::Result<()> {
         policy.validate()?;
         let mut policies = self
@@ -80,15 +81,13 @@ impl PolicyEngine {
             .policies
             .write()
             .map_err(|error| anyhow::anyhow!("policy store lock poisoned: {error}"))?;
-        if let Some(existing) = policies.iter_mut().find(|existing| {
-            existing.tenant_id == policy.tenant_id
-                && existing.app_id == policy.app_id
-                && existing.policy.name == policy.policy.name
-        }) {
-            *existing = policy;
-        } else {
-            policies.push(policy);
-        }
+        policies.retain(|existing| {
+            existing.policy_id != policy.policy_id
+                && !(existing.tenant_id == policy.tenant_id
+                    && existing.app_id == policy.app_id
+                    && existing.policy.name == policy.policy.name)
+        });
+        policies.push(policy);
         policies.sort_by(ScopedPolicy::compare);
         Ok(())
     }
@@ -107,7 +106,11 @@ impl PolicyEngine {
         }
     }
 
-    pub fn evaluate(&self, phase: PolicyPhase, ctx: &PolicyContext<'_>) -> Vec<PolicyDecision> {
+    pub fn evaluate(
+        &self,
+        phase: PolicyPhase,
+        ctx: &PolicyContext<'_>,
+    ) -> anyhow::Result<Vec<PolicyDecision>> {
         self.evaluate_scoped(phase, ctx, None)
     }
 
@@ -116,18 +119,24 @@ impl PolicyEngine {
         phase: PolicyPhase,
         ctx: &PolicyContext<'_>,
         scope: Option<&TenantScope>,
-    ) -> Vec<PolicyDecision> {
-        match self.policies.read() {
-            Ok(policies) => policies
-                .iter()
-                .filter(|policy| policy.applies_to(scope) && policy.policy.phase == phase)
-                .map(|policy| policy.policy.evaluate(ctx))
-                .collect(),
-            Err(error) => {
-                tracing::error!("policy store lock poisoned: {error}");
-                Vec::new()
-            }
-        }
+    ) -> anyhow::Result<Vec<PolicyDecision>> {
+        let policies = self
+            .policies
+            .read()
+            .map_err(|_| anyhow::anyhow!("policy store unavailable"))?;
+        Ok(policies
+            .iter()
+            .filter(|policy| policy.applies_to(scope) && policy.policy.phase == phase)
+            .map(|policy| policy.policy.evaluate(ctx))
+            .collect())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = self.policies.write().unwrap();
+            panic!("poison test policy lock");
+        });
     }
 }
 
@@ -581,7 +590,7 @@ mod tests {
             response_body: None,
         };
 
-        let decisions = engine.evaluate(PolicyPhase::BeforeModel, &ctx);
+        let decisions = engine.evaluate(PolicyPhase::BeforeModel, &ctx).unwrap();
 
         assert_eq!(decisions.len(), 1);
         assert!(decisions[0].matched);
@@ -610,7 +619,7 @@ mod tests {
             response_body: None,
         };
 
-        let decisions = engine.evaluate(PolicyPhase::BeforeModel, &ctx);
+        let decisions = engine.evaluate(PolicyPhase::BeforeModel, &ctx).unwrap();
 
         assert_eq!(decisions.len(), 1);
         assert!(!decisions[0].matched);
@@ -702,7 +711,7 @@ mod tests {
             response_body: None,
         };
 
-        let decisions = engine.evaluate(PolicyPhase::BeforeInput, &ctx);
+        let decisions = engine.evaluate(PolicyPhase::BeforeInput, &ctx).unwrap();
 
         assert!(decisions[0].matched);
     }
@@ -739,7 +748,7 @@ mod tests {
             response_body: Some(&response_body),
         };
 
-        let decisions = engine.evaluate(PolicyPhase::AfterModel, &ctx);
+        let decisions = engine.evaluate(PolicyPhase::AfterModel, &ctx).unwrap();
 
         assert!(decisions[0].matched);
     }
@@ -786,11 +795,13 @@ mod tests {
             response_body: None,
         };
 
-        let decisions = engine.evaluate_scoped(
-            PolicyPhase::BeforeModel,
-            &ctx,
-            Some(&TenantScope::app("tenant_1", "app_1")),
-        );
+        let decisions = engine
+            .evaluate_scoped(
+                PolicyPhase::BeforeModel,
+                &ctx,
+                Some(&TenantScope::app("tenant_1", "app_1")),
+            )
+            .unwrap();
         assert_eq!(
             decisions
                 .iter()

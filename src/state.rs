@@ -26,13 +26,11 @@ pub struct AppState {
 impl AppState {
     pub fn from_config(config: &Config) -> anyhow::Result<Self> {
         let storage = Storage::open(&config.database_path)?;
-        let policy_engine = PolicyEngine::from_scoped_policies(storage.list_scoped_policies()?);
-
         for policy in PolicyEngine::from_dir(&config.policy_dir)?.list_policies() {
             storage.save_policy(&policy)?;
-            policy_engine.add_policy(policy)?;
         }
 
+        let policy_engine = PolicyEngine::from_scoped_policies(storage.list_scoped_policies()?);
         let mut state = Self::with_storage(
             OpenAiCompatibleClient::new(config.openai_base_url.clone()),
             LifecycleStore::new(config.lifecycle_store_capacity),

@@ -72,27 +72,18 @@ pub async fn evaluate_policy(
     let chat_request = ChatCompletionRequest::from_body(&input.request)
         .map_err(|error| PlaygroundError::request(error.message()))?;
 
-    if chat_request.model.trim().is_empty() {
-        return Err(PlaygroundError::request("model must not be empty"));
-    }
-    if chat_request.messages.is_empty() {
-        return Err(PlaygroundError::request(
-            "messages must contain at least one item",
-        ));
-    }
-
     let relay_request = chat_request.into_relay_request(RequestMetadata::from_headers(&headers));
     let phase = input.policy.phase;
     let engine = PolicyEngine::from_policies(vec![input.policy]);
-    let decisions = engine.evaluate(
-        phase,
-        &PolicyContext {
-            headers: &headers,
-            request: &relay_request,
-            request_body: &input.request,
-            response_body: input.response.as_ref(),
-        },
-    );
+    let ctx = PolicyContext {
+        headers: &headers,
+        request: &relay_request,
+        request_body: &input.request,
+        response_body: input.response.as_ref(),
+    };
+    let decisions = engine
+        .evaluate(phase, &ctx)
+        .map_err(PlaygroundError::unavailable)?;
     let decision = decisions
         .into_iter()
         .next()
@@ -125,6 +116,14 @@ pub struct PlaygroundError {
 }
 
 impl PlaygroundError {
+    fn unavailable(error: anyhow::Error) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "policy_unavailable",
+            message: error.to_string(),
+        }
+    }
+
     fn policy(error: anyhow::Error) -> Self {
         Self::bad_request("invalid_policy", error.to_string())
     }
