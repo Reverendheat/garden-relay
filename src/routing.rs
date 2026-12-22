@@ -160,6 +160,12 @@ impl RoutingConfig {
                     && config.classification_timeout_ms > 0,
                 "configure a classifier model and positive timeout"
             );
+            if let Some(approved) = managed {
+                anyhow::ensure!(
+                    approved.contains(&config.classifier),
+                    "managed classifier model is not approved"
+                );
+            }
             anyhow::ensure!(
                 config.models.contains_key(&config.default),
                 "unknown default model alias"
@@ -222,6 +228,16 @@ impl RoutingConfig {
         self.default_route(body, fallback, None)
     }
 
+    pub fn accepts_resolved(&self, route: &SuggestedRoute<'_>, body: &Value) -> bool {
+        let alias = match (&route.rule, route.fallback_reason) {
+            (Some(rule), None) => &rule.alias,
+            _ => &self.default,
+        };
+        self.models
+            .get(alias)
+            .is_some_and(|target| target.accepts(body))
+    }
+
     fn default_route(
         &self,
         body: &Value,
@@ -241,6 +257,18 @@ impl RoutingConfig {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn managed_mode_requires_an_approved_classifier() {
+        let file = std::env::temp_dir().join(format!("{}.yaml", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "mode: shadow\ncredentials: managed\nclassifier: labeler\nclassification_timeout_ms: 200\ndefault: fast\nmodels: {fast: {id: small, context_window: 2048}}\n").unwrap();
+        let load = |ids: &[String]| RoutingConfig::load(Some(&file), AuthMode::Required, Some(ids));
+        let rejected = load(&["small".into()]);
+        let approved = load(&["small".into(), "labeler".into()]);
+        std::fs::remove_file(file).unwrap();
+        assert!(rejected.is_err());
+        assert!(approved.is_ok());
+    }
 
     #[test]
     fn rejects_default_that_cannot_stream_or_fit_the_request() {

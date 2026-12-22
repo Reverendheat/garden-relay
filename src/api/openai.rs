@@ -25,103 +25,8 @@ use crate::{
 
 const GARDEN_REQUEST_ID_HEADER: &str = "x-garden-request-id";
 
-fn provider_bearer(state: &AppState, headers: &HeaderMap) -> Result<HeaderValue, ApiError> {
-    state.managed_provider.as_ref().map_or_else(
-        || authorization_from_headers(headers),
-        |provider| Ok(provider.bearer.clone()),
-    )
-}
-
-fn ensure_approved_model(state: &AppState, model: &str) -> Result<(), ApiError> {
-    if state.managed_provider.as_ref().is_some_and(|provider| {
-        !provider
-            .approved_models
-            .iter()
-            .any(|approved| approved == model)
-    }) {
-        return Err(ApiError::policy_denied(
-            "model is not approved for managed credentials",
-        ));
-    }
-    Ok(())
-}
-
-async fn route_request(
-    state: &AppState,
-    lifecycle: &mut RequestLifecycle,
-    ctx: PolicyContext<'_>,
-    auth: &AuthContext,
-    bearer: HeaderValue,
-) -> Result<Option<String>, ApiError> {
-    let config = &state.routing;
-    let shadow = config.mode == RoutingMode::Shadow;
-    let scope = TenantScope::app(&auth.tenant_id, &auth.app_id);
-    let mut rule = None;
-    let fallback;
-    if config.classification_tenants.contains(&auth.tenant_id) {
-        let start = std::time::Instant::now();
-        let result = classification::classify(
-            &state.openai,
-            bearer,
-            &config.classifier,
-            std::time::Duration::from_millis(config.classification_timeout_ms),
-            &ctx.request.messages,
-        )
-        .await;
-        let elapsed = start.elapsed().as_millis();
-        match result {
-            Ok(result) => {
-                lifecycle.record_event("classification.completed", serde_json::json!({"classification": result.classification, "duration_ms": elapsed, "usage_tokens": result.usage_tokens}));
-                if result.classification.intent == Intent::Unknown {
-                    fallback = "unknown_intent";
-                } else {
-                    fallback = "no_match";
-                    rule = state
-                        .policy_engine
-                        .select_route(&ctx, Some(&scope), &result.classification)
-                        .map_err(ApiError::policy_unavailable)?;
-                }
-            }
-            Err(reason) => {
-                lifecycle.record_event(
-                    "classification.failed",
-                    serde_json::json!({"reason": reason, "duration_ms": elapsed}),
-                );
-                fallback = "classifier_failed";
-            }
-        }
-    } else {
-        lifecycle.record_event(
-            "classification.skipped",
-            serde_json::json!({"reason":"not_permitted"}),
-        );
-        if shadow {
-            return Ok(None);
-        }
-        fallback = "classification_not_permitted";
-    }
-    let route = config.suggest(rule, ctx.request_body, fallback).ok_or_else(|| {
-        lifecycle.record_event("route.unavailable", serde_json::json!({"reason":"no_compatible_target", "classification_fallback":fallback}));
-        ApiError::invalid_request("no compatible routing target")
-    })?;
-    ensure_approved_model(state, route.model)?;
-    if let Some(deny) = check_resolved_model(&state.policy_engine, &ctx, Some(&scope), route.model)
-        .map_err(ApiError::policy_unavailable)?
-    {
-        lifecycle.record_event(
-            "route.denied",
-            serde_json::json!({"suggested_model":route.model,"policy":deny.policy_name}),
-        );
-        return Err(ApiError::policy_denied(
-            deny.deny_reason().unwrap_or("route denied"),
-        ));
-    }
-    lifecycle.record_event("route.selected", serde_json::json!({
-        "requested_model":ctx.request.model, "suggestion":route,
-        "actual_model":if shadow { ctx.request.model.as_str() } else { route.model }, "shadow":shadow
-    }));
-    Ok(Some(route.model.to_owned()))
-}
+mod routing;
+use routing::{ensure_approved_model, prepare_request, provider_bearer, route_request};
 
 pub async fn chat_completions(
     State(state): State<AppState>,
@@ -134,8 +39,6 @@ pub async fn chat_completions(
 
     let request = ChatCompletionRequest::from_body(&body)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-
-    lifecycle.record_phase(LifecyclePhase::BeforeInput);
 
     let streaming = request.stream.unwrap_or(false);
     let relay_request = request.into_relay_request(RequestMetadata::from_headers(&headers));
@@ -160,6 +63,10 @@ pub async fn chat_completions(
             ApiError::invalid_request("shadow mode requires an explicit baseline model"),
         ));
     }
+    let auto = mode == RoutingMode::Active && relay_request.model == "auto";
+    let shadow = mode == RoutingMode::Shadow;
+    let mut baseline = shadow.then(|| body.clone());
+    let mut relay_request = relay_request;
     let early_bearer = if mode != RoutingMode::Off {
         Some(
             provider_bearer(&state, &headers)
@@ -168,77 +75,56 @@ pub async fn chat_completions(
     } else {
         None
     };
-    let auto = mode == RoutingMode::Active && relay_request.model == "auto";
-
-    apply_policy_phase(
-        &state,
-        &mut lifecycle,
-        PolicyPhaseInput {
-            phase: PolicyPhase::BeforeInput,
-            headers: &headers,
-            request: &relay_request,
-            request_body: &mut body,
-            response_body: None,
-            can_mutate_request: true,
-        },
-    )
-    .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-
-    let relay_request = ChatCompletionRequest::from_body(&body)
-        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
-        .into_relay_request(relay_request.metadata);
-    lifecycle.record_phase(LifecyclePhase::BeforeModel);
-
-    apply_policy_phase(
-        &state,
-        &mut lifecycle,
-        PolicyPhaseInput {
-            phase: PolicyPhase::BeforeModel,
-            headers: &headers,
-            request: &relay_request,
-            request_body: &mut body,
-            response_body: None,
-            can_mutate_request: true,
-        },
-    )
-    .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-
-    let mut relay_request = ChatCompletionRequest::from_body(&body)
-        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
-        .into_relay_request(relay_request.metadata);
     if !auto {
+        let outbound = baseline.as_mut().unwrap_or(&mut body);
+        relay_request = prepare_request(
+            &state,
+            &mut lifecycle,
+            &headers,
+            outbound,
+            &mut Default::default(),
+        )
+        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
         ensure_approved_model(&state, &relay_request.model)
             .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+        if streaming {
+            let ctx = PolicyContext {
+                headers: &headers,
+                request: &relay_request,
+                request_body: outbound,
+                response_body: None,
+            };
+            ensure_stream_allowed(&state, &ctx, false)
+                .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+        }
     }
     let authorization = early_bearer
         .map_or_else(|| provider_bearer(&state, &headers), Ok)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-    let ctx = PolicyContext {
-        headers: &headers,
-        request: &relay_request,
-        request_body: &body,
-        response_body: None,
-    };
-    if streaming {
-        ensure_stream_allowed(&state, &ctx, auto)
-            .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
-    }
     if let Some(auth) = routing_auth
-        && (auto || mode == RoutingMode::Shadow)
+        && (auto || shadow)
     {
-        let route = route_request(&state, &mut lifecycle, ctx, auth, authorization.clone()).await;
-        match route {
-            Ok(Some(model)) if auto => {
-                body["model"] = Value::from(model.as_str());
-                relay_request.model = model;
-            }
+        match route_request(
+            &state,
+            &mut lifecycle,
+            &headers,
+            &mut body,
+            auth,
+            authorization.clone(),
+        )
+        .await
+        {
+            Ok(Some(resolved)) if auto => relay_request = resolved,
             Err(error) if auto => return Err(fail_lifecycle(&state, &mut lifecycle, error)),
             Err(error) => lifecycle.record_event(
                 "route.shadow_failed",
-                serde_json::json!({"code": error.code, "actual_model": relay_request.model}),
+                serde_json::json!({"code":error.code, "actual_model":relay_request.model}),
             ),
             _ => {}
         }
+    }
+    if let Some(baseline) = baseline {
+        body = baseline;
     }
 
     lifecycle.record_phase(LifecyclePhase::ProviderCall);
@@ -309,7 +195,7 @@ pub async fn chat_completions(
             request: &relay_request,
             request_body: &mut body,
             response_body: Some(&mut provider_response.body),
-            can_mutate_request: false,
+            applied: None,
         },
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
@@ -324,7 +210,7 @@ pub async fn chat_completions(
             request: &relay_request,
             request_body: &mut body,
             response_body: Some(&mut provider_response.body),
-            can_mutate_request: false,
+            applied: None,
         },
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
@@ -604,6 +490,12 @@ fn apply_policy_phase(
         );
 
         if decision.matched {
+            if let Some(applied) = &mut input.applied
+                && !applied.insert(decision.policy_id.clone())
+                && decision.deny_reason().is_none()
+            {
+                continue;
+            }
             for effect in &decision.effects {
                 apply_policy_effect(
                     lifecycle,
@@ -611,7 +503,7 @@ fn apply_policy_phase(
                     effect,
                     &mut *input.request_body,
                     input.response_body.as_deref_mut(),
-                    input.can_mutate_request,
+                    input.applied.is_some(),
                 )?;
             }
         }
@@ -630,7 +522,7 @@ struct PolicyPhaseInput<'a> {
     request: &'a RelayRequest,
     request_body: &'a mut Value,
     response_body: Option<&'a mut Value>,
-    can_mutate_request: bool,
+    applied: Option<&'a mut std::collections::HashSet<String>>,
 }
 
 fn apply_policy_effect(
@@ -867,6 +759,9 @@ fn request_id_headers(request_id: &str) -> HeaderMap {
 }
 
 #[cfg(test)]
+mod integration;
+
+#[cfg(test)]
 mod tests {
     use axum::http::HeaderMap;
     use serde_json::json;
@@ -1024,263 +919,6 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.status, StatusCode::FORBIDDEN);
-    }
-
-    #[tokio::test]
-    #[ignore = "binds a local mock upstream"]
-    async fn routes_only_eligible_requests_and_checks_concrete_model_denials() {
-        use crate::auth::AuthMode;
-        use axum::{Router, routing::post};
-        use std::sync::{Arc, Mutex};
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let seen = calls.clone();
-        let upstream = Router::new().route(
-            "/v1/chat/completions",
-            post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let seen = seen.clone();
-                async move {
-                    assert!(!headers.contains_key("x-garden-api-key"));
-                    let model = body["model"].as_str().unwrap().to_owned();
-                    seen.lock().unwrap().push(model.clone());
-                    if model == "classifier-timeout" {
-                        std::future::pending::<()>().await;
-                    }
-                    if model.starts_with("classifier") {
-                        let content = if model == "classifier-invalid" {
-                            "not JSON"
-                        } else {
-                            "{\"intent\":\"debugging\",\"complexity\":\"high\"}"
-                        };
-                        Json(json!({"choices":[{"message":{"content":content}}]}))
-                    } else {
-                        Json(json!({"model":model}))
-                    }
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client =
-            OpenAiCompatibleClient::new(format!("http://{}", listener.local_addr().unwrap()));
-        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-        for (mode, model, classifier, denied_model, expected_status, expected_calls) in [
-            ("off", "baseline", "classifier", "", 200, vec!["baseline"]),
-            (
-                "shadow",
-                "baseline",
-                "classifier",
-                "",
-                200,
-                vec!["classifier", "baseline"],
-            ),
-            ("shadow", "auto", "classifier", "", 400, vec![]),
-            (
-                "active",
-                "baseline",
-                "classifier",
-                "",
-                200,
-                vec!["baseline"],
-            ),
-            (
-                "active",
-                "auto",
-                "classifier",
-                "",
-                200,
-                vec!["classifier", "chosen"],
-            ),
-            (
-                "active",
-                "auto",
-                "classifier",
-                "chosen",
-                403,
-                vec!["classifier"],
-            ),
-            ("active", "auto", "classifier", "auto", 403, vec![]),
-            (
-                "shadow",
-                "baseline",
-                "classifier",
-                "chosen",
-                200,
-                vec!["classifier", "baseline"],
-            ),
-            (
-                "shadow",
-                "baseline",
-                "classifier-invalid",
-                "",
-                200,
-                vec!["classifier-invalid", "baseline"],
-            ),
-            (
-                "active",
-                "auto",
-                "classifier-invalid",
-                "",
-                200,
-                vec!["classifier-invalid", "fallback"],
-            ),
-            (
-                "active",
-                "auto",
-                "classifier-timeout",
-                "",
-                200,
-                vec!["classifier-timeout", "fallback"],
-            ),
-        ] {
-            let rule: StaticPolicy = serde_json::from_value(json!({"name":"debug", "phase":"before_model", "if":{"intent":"debugging"}, "then":{"effect":"route","model":"target"}})).unwrap();
-            let mut rules = vec![rule];
-            if !denied_model.is_empty() {
-                rules.push(serde_json::from_value(json!({"name":"blocked", "phase":"before_input", "if":{"request_json_equals":{"pointer":"/model","value":denied_model}}, "then":{"effect":"deny"}})).unwrap());
-            }
-            let mut state = AppState::new(
-                client.clone(),
-                Default::default(),
-                PolicyEngine::from_policies(rules),
-            )
-            .with_auth_mode(AuthMode::Required);
-            let timeout = if classifier == "classifier-timeout" {
-                80
-            } else {
-                1500
-            };
-            state.routing = serde_yaml::from_str(&format!("mode: {mode}\nclassifier: {classifier}\nclassification_timeout_ms: {timeout}\nclassification_tenants: [tenant]\ndefault: default\nmodels:\n  target: {{id: chosen, context_window: 4096}}\n  default: {{id: fallback, context_window: 4096}}\n")).unwrap();
-            let mut headers = HeaderMap::new();
-            headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer caller"));
-            headers.insert("x-garden-tenant", HeaderValue::from_static("tenant"));
-            let result = chat_completions(
-                State(state),
-                Some(axum::Extension(crate::auth::AuthContext {
-                    key_id: "key".into(),
-                    tenant_id: "tenant".into(),
-                    app_id: "app".into(),
-                })),
-                headers,
-                Json(json!({"model":model,"messages":[{"role":"user","content":"debug"}]})),
-            )
-            .await;
-            let status = result.map_or_else(|error| error.status, |response| response.status());
-            assert_eq!(status.as_u16(), expected_status);
-            assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), expected_calls);
-        }
-        server.abort();
-    }
-
-    #[tokio::test]
-    #[ignore = "binds a local mock upstream"]
-    async fn streams_tool_deltas_and_records_one_outcome_per_request() {
-        use axum::{
-            Router,
-            body::{Body, Bytes},
-            routing::post,
-        };
-        use futures_util::StreamExt;
-        use std::{io, sync::Arc, time::Duration};
-        use tokio::sync::Notify;
-
-        let release = Arc::new(Notify::new());
-        let gate = release.clone();
-        let upstream = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
-            let gate = gate.clone();
-            async move {
-                let model = body["model"].as_str().unwrap();
-                if model == "rejected" {
-                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{"message":"rate limit"}}))).into_response();
-                }
-                let scenario = match model { "eof" => "eof", "idle" | "disconnect" => "wait", _ => "done" };
-                let data = futures_util::stream::unfold((0, scenario, gate), |(part, scenario, gate)| async move {
-                    let chunk = match part {
-                        0 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n",
-                        1 if scenario == "done" => { gate.notified().await; "data: [DO" },
-                        2 if scenario == "done" => "NE]\n\n",
-                        1 if scenario == "wait" => std::future::pending::<&str>().await,
-                        _ => return None,
-                    };
-                    Some((Ok::<_, io::Error>(Bytes::from_static(chunk.as_bytes())), (part + 1, scenario, gate)))
-                });
-                ([("content-type", "text/event-stream")], Body::from_stream(data)).into_response()
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client =
-            OpenAiCompatibleClient::new(format!("http://{}", listener.local_addr().unwrap()));
-        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-        let mut state = AppState::new(client, Default::default(), PolicyEngine::default());
-        state.stream_idle_timeout = Duration::from_millis(150);
-        for (model, expected) in [
-            ("done", "stream_completed"),
-            ("eof", "stream_incomplete_eof"),
-            ("idle", "stream_idle_timeout"),
-            ("disconnect", "stream_client_disconnected"),
-            ("rejected", "request_completed"),
-        ] {
-            let mut headers = HeaderMap::new();
-            headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer caller"));
-            let response = chat_completions(State(state.clone()), None, headers, Json(json!({"model":model,"stream":true,"messages":[
-                {"role":"user","content":"Read the file"},
-                {"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"read","arguments":"{}"}}]},
-                {"role":"tool","tool_call_id":"call","content":"read-only result"},
-                {"role":"user","content":"Go ahead"}
-            ]}))).await.unwrap();
-            let id = response.headers()[GARDEN_REQUEST_ID_HEADER]
-                .to_str()
-                .unwrap()
-                .to_owned();
-            if model == "rejected" {
-                assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-                assert_eq!(response.headers()["content-type"], "application/json");
-            } else {
-                assert_eq!(response.headers()["content-type"], "text/event-stream");
-                let mut body = response.into_body().into_data_stream();
-                let first = body.next().await.unwrap().unwrap();
-                assert!(String::from_utf8_lossy(&first).contains("tool_calls"));
-                assert!(state.lifecycle_store.get(&id).is_none());
-                match model {
-                    "done" => {
-                        release.notify_one();
-                        let mut remaining = Vec::new();
-                        while let Some(chunk) = body.next().await {
-                            remaining.extend_from_slice(&chunk.unwrap());
-                        }
-                        assert_eq!(remaining, b"data: [DONE]\n\n");
-                    }
-                    "eof" | "idle" => assert!(body.next().await.unwrap().is_err()),
-                    _ => drop(body),
-                }
-            }
-            let snapshot = state.lifecycle_store.get(&id).unwrap();
-            assert_eq!(
-                snapshot
-                    .events
-                    .iter()
-                    .filter(|event| event.name == expected)
-                    .count(),
-                1
-            );
-            assert_eq!(
-                snapshot
-                    .events
-                    .iter()
-                    .filter(|event| matches!(
-                        event.name.as_str(),
-                        "request_completed" | "request_failed"
-                    ))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                snapshot
-                    .events
-                    .iter()
-                    .any(|event| event.name == "stream_first_token"),
-                model != "rejected"
-            );
-        }
-        server.abort();
     }
 
     #[test]

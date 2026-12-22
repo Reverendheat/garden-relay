@@ -131,7 +131,7 @@ impl PolicyEngine {
                     && policy.policy.phase == phase
                     && !policy.policy.action.has_route()
             })
-            .map(|policy| policy.policy.evaluate(ctx))
+            .map(|policy| policy.policy.evaluate(ctx, &policy.policy_id))
             .collect())
     }
 
@@ -230,7 +230,7 @@ impl PolicyEngine {
                     )
                     && !policy.policy.action.has_route()
             })
-            .map(|policy| policy.policy.evaluate(ctx))
+            .map(|policy| policy.policy.evaluate(ctx, &policy.policy_id))
             .find(|decision| decision.deny_reason().is_some()))
     }
 
@@ -320,6 +320,7 @@ pub struct PolicyContext<'a> {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PolicyDecision {
+    pub policy_id: String,
     pub policy_name: String,
     pub phase: PolicyPhase,
     pub matched: bool,
@@ -411,7 +412,7 @@ impl StaticPolicy {
         anyhow::bail!("a route rule must contain exactly one route with a model alias")
     }
 
-    fn evaluate(&self, ctx: &PolicyContext<'_>) -> PolicyDecision {
+    fn evaluate(&self, ctx: &PolicyContext<'_>, policy_id: &str) -> PolicyDecision {
         let matched = self.condition.matches(ctx);
         let effects = if matched {
             self.action.to_effects()
@@ -420,6 +421,7 @@ impl StaticPolicy {
         };
 
         PolicyDecision {
+            policy_id: policy_id.to_owned(),
             policy_name: self.name.clone(),
             phase: self.phase,
             matched,
