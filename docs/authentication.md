@@ -20,6 +20,8 @@ The upstream provider credential remains in `Authorization` and is forwarded onl
 
 Without managed mode, the caller supplies the provider bearer. With managed mode, the relay ignores the caller's provider bearer and rejects models outside the approved list. Include the classifier ID in `GARDEN_RELAY_MANAGED_MODELS` before enabling shadow or active routing. Both modes send the selected credential only to the configured upstream; redirects are not followed.
 
+Authentication work runs on up to four blocking workers. If no slot becomes available within 500 ms, the relay and admin endpoints return `503 authentication_unavailable`. Retry with backoff rather than treating it as a rejected credential.
+
 Production deployments must use a high-entropy bootstrap token, HTTPS, and `GARDEN_RELAY_SESSION_COOKIE_SECURE=true`. Remove the bootstrap token from the running environment after issuing a credential to a named operator.
 
 ## Bootstrap and Setup

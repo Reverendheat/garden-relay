@@ -30,7 +30,7 @@ pub async fn login(
     let session = state
         .auth
         .run_blocking(move |auth| auth.login_operator(&input.token))
-        .await
+        .await?
         .map_err(|_| AdminError::unauthorized())?;
     let mut headers = HeaderMap::new();
     let secure = if state.session_cookie_secure {
@@ -208,7 +208,7 @@ pub async fn create_key(
         .run_blocking(move |auth| {
             auth.create_api_key(&input.tenant_id, &app_id, &input.name, input.expires_at)
         })
-        .await
+        .await?
         .map_err(AdminError::bad_request)?;
     Ok((StatusCode::CREATED, Json(key)))
 }
@@ -249,7 +249,7 @@ pub async fn create_operator(
             state
                 .auth
                 .run_blocking(move |auth| auth.create_operator(&input.name))
-                .await
+                .await?
                 .map_err(AdminError::bad_request)?,
         ),
     ))
@@ -281,6 +281,16 @@ pub struct AdminError {
     status: StatusCode,
     code: &'static str,
     message: String,
+}
+
+impl From<crate::auth::AuthError> for AdminError {
+    fn from(error: crate::auth::AuthError) -> Self {
+        Self {
+            status: error.status,
+            code: error.code,
+            message: error.message.into(),
+        }
+    }
 }
 
 impl AdminError {

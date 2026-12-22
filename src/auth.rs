@@ -104,15 +104,22 @@ impl AuthService {
 
     pub async fn run_blocking<T: Send + 'static>(
         &self,
-        work: impl FnOnce(Self) -> anyhow::Result<T> + Send + 'static,
-    ) -> anyhow::Result<T> {
-        let slot = self.blocking_slots.clone().try_acquire_owned()?;
+        work: impl FnOnce(Self) -> T + Send + 'static,
+    ) -> Result<T, AuthError> {
+        let slot = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            self.blocking_slots.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| AuthError::unavailable())?
+        .map_err(|_| AuthError::unavailable())?;
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             work(service)
         })
-        .await?
+        .await
+        .map_err(|_| AuthError::unavailable())
     }
 
     pub fn with_operator_config(
@@ -398,7 +405,7 @@ pub async fn relay_auth(
             let authenticated = state
                 .auth
                 .run_blocking(move |auth| auth.authenticate(&secret))
-                .await
+                .await?
                 .map_err(|_| AuthError::unavailable())?;
             match authenticated {
                 Some(context) => Some(context),
@@ -460,7 +467,7 @@ pub async fn operator_auth(
     let context = state
         .auth
         .run_blocking(move |auth| auth.authenticate_operator(&secret))
-        .await
+        .await?
         .map_err(|_| AuthError::unavailable())?
         .ok_or_else(AuthError::unauthorized)?;
     request.extensions_mut().insert(context);
@@ -544,9 +551,9 @@ fn unix_timestamp() -> i64 {
 
 #[derive(Debug)]
 pub struct AuthError {
-    status: StatusCode,
-    code: &'static str,
-    message: &'static str,
+    pub(crate) status: StatusCode,
+    pub(crate) code: &'static str,
+    pub(crate) message: &'static str,
 }
 
 impl AuthError {
@@ -596,6 +603,32 @@ mod tests {
     use crate::storage::Storage;
 
     use super::*;
+
+    #[tokio::test]
+    async fn auth_waits_for_short_bursts_but_sheds_sustained_overload() {
+        let auth = AuthService::new(Storage::in_memory().unwrap());
+        let slots = auth
+            .blocking_slots
+            .clone()
+            .acquire_many_owned(4)
+            .await
+            .unwrap();
+        let (work, _) = tokio::join!(auth.run_blocking(|_| 42), async move {
+            tokio::task::yield_now().await;
+            drop(slots);
+        });
+        assert!(work.is_ok());
+        let _slots = auth
+            .blocking_slots
+            .clone()
+            .acquire_many_owned(4)
+            .await
+            .unwrap();
+        assert_eq!(
+            auth.run_blocking(|_| 42).await.unwrap_err().status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 
     #[test]
     fn parses_auth_modes() {

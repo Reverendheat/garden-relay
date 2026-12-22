@@ -215,7 +215,11 @@ pub async fn chat_completions(
     )
     .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
-    lifecycle.record_success(provider_response.status);
+    if provider_response.status.is_success() {
+        lifecycle.record_success(provider_response.status);
+    } else {
+        lifecycle.record_failure(provider_response.status, "provider_error");
+    }
     lifecycle.record_phase(LifecyclePhase::ResponseSent);
     lifecycle.emit_tracing_events();
     state.save_lifecycle(lifecycle.snapshot());
