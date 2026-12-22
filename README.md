@@ -81,7 +81,9 @@ curl http://127.0.0.1:8080/v1/requests
 curl http://127.0.0.1:8080/v1/requests/{request_id}/timeline
 ```
 
-They are stored at `GARDEN_RELAY_DATABASE_PATH`. A bounded in-memory cache still keeps the latest requests hot; change its size with `GARDEN_RELAY_LIFECYCLE_STORE_CAPACITY`.
+They are stored at `GARDEN_RELAY_DATABASE_PATH`. A bounded in-memory cache keeps the most recent requests; change its size with `GARDEN_RELAY_LIFECYCLE_STORE_CAPACITY`. New snapshots omit messages and caller-supplied provider metadata unless `GARDEN_RELAY_CAPTURE_CONTENT=true`. Old snapshots are not rewritten: restrict access to the old database and backups, or start with a new database if previous captures are no longer needed. Set `GARDEN_RELAY_RETENTION_SECONDS` to expire old records at startup and on timeline reads or writes. Retention is disabled by default and does not affect backups.
+
+Upstream deadlines: `GARDEN_RELAY_CONNECT_TIMEOUT_MS` defaults to `5000` and `GARDEN_RELAY_COMPLETION_TIMEOUT_MS` defaults to `120000`.
 
 ## Local Admin UI
 

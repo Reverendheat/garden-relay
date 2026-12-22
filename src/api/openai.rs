@@ -21,6 +21,27 @@ use crate::{
 
 const GARDEN_REQUEST_ID_HEADER: &str = "x-garden-request-id";
 
+fn provider_bearer(state: &AppState, headers: &HeaderMap) -> Result<HeaderValue, ApiError> {
+    state.managed_provider.as_ref().map_or_else(
+        || authorization_from_headers(headers),
+        |provider| Ok(provider.bearer.clone()),
+    )
+}
+
+fn ensure_approved_model(state: &AppState, model: &str) -> Result<(), ApiError> {
+    if state.managed_provider.as_ref().is_some_and(|provider| {
+        !provider
+            .approved_models
+            .iter()
+            .any(|approved| approved == model)
+    }) {
+        return Err(ApiError::policy_denied(
+            "model is not approved for managed credentials",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -80,7 +101,9 @@ pub async fn chat_completions(
     let relay_request = ChatCompletionRequest::from_body(&body)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?
         .into_relay_request(relay_request.metadata);
-    let authorization = authorization_from_headers(&headers)
+    ensure_approved_model(&state, &relay_request.model)
+        .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
+    let authorization = provider_bearer(&state, &headers)
         .map_err(|error| fail_lifecycle(&state, &mut lifecycle, error))?;
 
     lifecycle.record_phase(LifecyclePhase::ProviderCall);
@@ -288,7 +311,7 @@ impl ApiError {
 
     fn provider(error: ProviderError) -> Self {
         Self {
-            status: StatusCode::BAD_GATEWAY,
+            status: error.status,
             code: "provider_error",
             message: error.message,
             request_id: None,

@@ -1,19 +1,44 @@
+use std::time::Duration;
+
 use axum::http::StatusCode;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleClient {
     http: reqwest::Client,
     base_url: String,
+    completion_timeout: Duration,
 }
 
 impl OpenAiCompatibleClient {
+    #[cfg(test)]
     pub fn new(base_url: String) -> Self {
-        Self {
-            http: reqwest::Client::new(),
+        Self::with_timeouts(base_url, Duration::from_secs(5), Duration::from_secs(120)).unwrap()
+    }
+
+    pub fn with_timeouts(
+        base_url: String,
+        connect_timeout: Duration,
+        completion_timeout: Duration,
+    ) -> anyhow::Result<Self> {
+        let url = reqwest::Url::parse(&base_url)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "expected an HTTP(S) upstream URL without credentials, query or fragment"
+        );
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .connect_timeout(connect_timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             base_url: base_url.trim_end_matches('/').to_owned(),
-        }
+            completion_timeout,
+        })
     }
 
     pub async fn chat_completions(
@@ -21,27 +46,27 @@ impl OpenAiCompatibleClient {
         authorization: HeaderValue,
         body: &Value,
     ) -> Result<ProviderJsonResponse, ProviderError> {
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, authorization);
-
         let response = self
-            .http
-            .post(format!("{}/v1/chat/completions", self.base_url))
-            .headers(headers)
-            .json(body)
+            .request(authorization, body)
+            .timeout(self.completion_timeout)
             .send()
             .await
             .map_err(ProviderError::request)?;
-
-        let status = StatusCode::from_u16(response.status().as_u16())
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = response
-            .json::<Value>()
-            .await
-            .map_err(ProviderError::response)?;
-
-        Ok(ProviderJsonResponse { status, body })
+        read_json(response).await
     }
+
+    fn request(&self, authorization: HeaderValue, body: &Value) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}/v1/chat/completions", self.base_url))
+            .header(AUTHORIZATION, authorization)
+            .json(body)
+    }
+}
+
+async fn read_json(response: reqwest::Response) -> Result<ProviderJsonResponse, ProviderError> {
+    let status = response.status();
+    let body = response.json().await.map_err(ProviderError::response)?;
+    Ok(ProviderJsonResponse { status, body })
 }
 
 #[derive(Debug)]
@@ -53,18 +78,34 @@ pub struct ProviderJsonResponse {
 #[derive(Debug)]
 pub struct ProviderError {
     pub message: String,
+    pub status: StatusCode,
 }
 
 impl ProviderError {
-    fn request(error: reqwest::Error) -> Self {
+    fn deadline() -> Self {
         Self {
-            message: format!("provider request failed: {error}"),
+            message: "provider deadline exceeded".into(),
+            status: StatusCode::GATEWAY_TIMEOUT,
+        }
+    }
+
+    fn request(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            return Self::deadline();
+        }
+        Self {
+            message: "provider request failed".into(),
+            status: StatusCode::BAD_GATEWAY,
         }
     }
 
     fn response(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            return Self::deadline();
+        }
         Self {
-            message: format!("provider returned a non-JSON response: {error}"),
+            message: "provider returned an unreadable JSON response".into(),
+            status: StatusCode::BAD_GATEWAY,
         }
     }
 }

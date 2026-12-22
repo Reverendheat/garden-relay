@@ -12,6 +12,10 @@ The upstream provider credential remains in `Authorization` and is forwarded onl
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GARDEN_RELAY_AUTH_MODE` | `disabled` | Relay authentication rollout mode: `disabled`, `optional`, or `required`. |
+| `GARDEN_RELAY_MANAGED_MODELS` | unset | Comma-separated upstream model IDs, enabling managed provider credentials. Requires relay auth mode `required`. |
+| `GARDEN_RELAY_UPSTREAM_API_KEY` | unset | Dedicated upstream secret required for managed credentials. Never send it as a relay key. |
+
+Without managed mode, the caller supplies the provider bearer. With managed mode, the relay ignores the caller's provider bearer and rejects models outside the approved list. Both modes only send the selected credential to the configured upstream; redirects are not followed.
 | `GARDEN_RELAY_BOOTSTRAP_TOKEN` | unset | Creates and signs in the initial operator. Required to begin admin setup. |
 | `GARDEN_RELAY_OPERATOR_SESSION_TTL_SECONDS` | `28800` | Operator session lifetime. Values below 60 seconds are raised to 60. |
 | `GARDEN_RELAY_SESSION_COOKIE_SECURE` | `false` | Adds the `Secure` attribute to the operator cookie. Enable for HTTPS deployments. |

@@ -598,6 +598,14 @@ impl Storage {
         }
     }
 
+    pub fn purge_lifecycles(&self, cutoff: i64) -> anyhow::Result<()> {
+        self.connection()?.execute(
+            "DELETE FROM request_lifecycles WHERE updated_at <= ?1",
+            [cutoff],
+        )?;
+        Ok(())
+    }
+
     pub fn save_lifecycle(&self, snapshot: &LifecycleSnapshot) -> anyhow::Result<()> {
         let now = unix_timestamp();
         let snapshot_json = serde_json::to_string(snapshot)?;

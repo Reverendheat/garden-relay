@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr};
+use std::{env, net::SocketAddr, time::Duration};
 
 use crate::auth::AuthMode;
 
@@ -14,6 +14,21 @@ pub struct Config {
     pub bootstrap_token: Option<String>,
     pub operator_session_ttl_seconds: i64,
     pub session_cookie_secure: bool,
+    pub connect_timeout: Duration,
+    pub completion_timeout: Duration,
+    pub capture_content: bool,
+    pub retention_seconds: Option<i64>,
+    pub managed_models: Option<String>,
+}
+
+fn timeout_from_env(name: &str, default_ms: u64) -> anyhow::Result<Duration> {
+    let ms = env::var(name)
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(default_ms);
+    anyhow::ensure!(ms > 0, "{name} must be positive");
+    Ok(Duration::from_millis(ms))
 }
 
 impl Config {
@@ -52,7 +67,24 @@ impl Config {
             .transpose()?
             .unwrap_or(false);
 
+        let retention_seconds = env::var("GARDEN_RELAY_RETENTION_SECONDS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()?;
+        anyhow::ensure!(
+            retention_seconds.is_none_or(|seconds| seconds > 0),
+            "retention must be positive"
+        );
         Ok(Self {
+            connect_timeout: timeout_from_env("GARDEN_RELAY_CONNECT_TIMEOUT_MS", 5_000)?,
+            completion_timeout: timeout_from_env("GARDEN_RELAY_COMPLETION_TIMEOUT_MS", 120_000)?,
+            capture_content: env::var("GARDEN_RELAY_CAPTURE_CONTENT")
+                .ok()
+                .map(|v| v.parse())
+                .transpose()?
+                .unwrap_or(false),
+            retention_seconds,
+            managed_models: env::var("GARDEN_RELAY_MANAGED_MODELS").ok(),
             host,
             port,
             openai_base_url,
