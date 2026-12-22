@@ -72,6 +72,10 @@ The Docker image stores SQLite data at `/data/gardenrelay.db` by default. When r
 
 The relay currently supports non-streaming `POST /v1/chat/completions`. Streaming requests return `501`. If policy evaluation is unavailable, the relay returns `503` rather than forwarding the request. Each policy phase sees request changes made by earlier phases.
 
+## Classifier evaluation
+
+Run `cargo run --locked -- eval-classifier [path/to/fixtures.jsonl]` with `OPENAI_BASE_URL`, `GARDEN_RELAY_EVAL_MODEL` and `GARDEN_RELAY_EVAL_API_KEY` set for an approved upstream. This opt-in command sends fixture turns to that upstream; by default it uses the synthetic fixtures in `evals/classification.jsonl`. It reports intent and complexity agreement, fallbacks, average latency and reported tokens. Label agreement is not evidence of routing quality.
+
 ## Request Timelines
 
 Every relay request receives an `X-Garden-Request-Id` response header. Request lifecycles are persisted to SQLite and can be inspected locally:

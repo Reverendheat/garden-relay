@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod classification;
 mod config;
 mod domain;
 mod identity;
@@ -23,6 +24,13 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
+    if let Some(command) = std::env::args().nth(1) {
+        anyhow::ensure!(command == "eval-classifier", "unknown command: {command}");
+        let path = std::env::args()
+            .nth(2)
+            .unwrap_or_else(|| "evals/classification.jsonl".into());
+        return classification::evaluate(&config, &path).await;
+    }
     let state = AppState::from_config(&config)?;
     let bind_addr = config.bind_addr()?;
     let listener = TcpListener::bind(bind_addr).await?;
