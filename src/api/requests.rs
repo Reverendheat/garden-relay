@@ -16,6 +16,10 @@ pub async fn list_requests(
     State(state): State<AppState>,
     Query(filters): Query<RequestFilters>,
 ) -> Result<Json<Vec<LifecycleSnapshot>>, StatusCode> {
+    state.expire_lifecycles().map_err(|error| {
+        tracing::error!(%error, "failed to expire lifecycle records");
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
     let persisted = match filters.tenant_id.as_deref() {
         Some(tenant_id) => state.storage.list_lifecycles_for_tenant(tenant_id),
         None => state.storage.list_lifecycles(),
@@ -37,6 +41,13 @@ pub async fn request_timeline(
     Path(request_id): Path<String>,
     Query(filters): Query<RequestFilters>,
 ) -> Result<Json<LifecycleSnapshot>, RequestLookupError> {
+    state.expire_lifecycles().map_err(|error| {
+        tracing::error!(%error, "failed to expire lifecycle records");
+        RequestLookupError {
+            request_id: request_id.clone(),
+            status: StatusCode::SERVICE_UNAVAILABLE,
+        }
+    })?;
     if let Some(snapshot) = state.lifecycle_store.get(&request_id)
         && filters.tenant_id.as_deref().is_none_or(|tenant_id| {
             snapshot
@@ -57,10 +68,16 @@ pub async fn request_timeline(
     };
     match persisted {
         Ok(Some(snapshot)) => Ok(Json(snapshot)),
-        Ok(None) => Err(RequestLookupError { request_id }),
+        Ok(None) => Err(RequestLookupError {
+            request_id,
+            status: StatusCode::NOT_FOUND,
+        }),
         Err(error) => {
             tracing::error!(%request_id, "failed to load persisted request lifecycle: {error}");
-            Err(RequestLookupError { request_id })
+            Err(RequestLookupError {
+                request_id,
+                status: StatusCode::SERVICE_UNAVAILABLE,
+            })
         }
     }
 }
@@ -68,14 +85,19 @@ pub async fn request_timeline(
 #[derive(Debug)]
 pub struct RequestLookupError {
     request_id: String,
+    status: StatusCode,
 }
 
 impl axum::response::IntoResponse for RequestLookupError {
     fn into_response(self) -> axum::response::Response {
         (
-            StatusCode::NOT_FOUND,
+            self.status,
             Json(RequestLookupErrorBody {
-                error: "request_not_found",
+                error: if self.status == StatusCode::NOT_FOUND {
+                    "request_not_found"
+                } else {
+                    "request_store_unavailable"
+                },
                 request_id: self.request_id,
             }),
         )
