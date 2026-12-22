@@ -1,0 +1,12 @@
+# Copy outside GARDEN_RELAY_POLICY_DIR. Replace example IDs before use.
+mode: off
+credentials: passthrough
+classifier: small-structured
+classification_timeout_ms: 1500
+# Use authenticated tenant IDs. Empty means no prompt traffic is classified.
+classification_tenants: []
+default: general
+models:
+  fast: { id: small-chat, context_window: 8192, streaming: true }
+  general: { id: general-chat, context_window: 16384, tools: true, vision: true, streaming: true, structured_output: true }
+  reasoning: { id: reasoning-chat, context_window: 16384, tools: true, streaming: true, structured_output: true }

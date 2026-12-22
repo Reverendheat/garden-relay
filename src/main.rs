@@ -7,6 +7,7 @@ mod identity;
 mod lifecycle;
 mod policy;
 mod provider;
+mod routing;
 mod state;
 mod storage;
 

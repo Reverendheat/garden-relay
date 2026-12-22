@@ -127,6 +127,16 @@ curl http://127.0.0.1:8080/v1/playground/evaluate \
   }'
 ```
 
+## Routing rules
+
+The routing file (`GARDEN_RELAY_ROUTING_FILE`, see `examples/routing.yaml`) defines model aliases and capabilities independently of provider model IDs. Keep it outside the policy directory. The Playground accepts sample `classification` JSON to preview an individual `before_model` route policy without making an upstream call. For live selection, an app rule takes precedence over a tenant rule, then a global rule; within one scope the first matching name alphabetically wins. The model still must pass enforcement rules.
+
+Start in `off` with an explicit upstream model. To try routing, set `GARDEN_RELAY_AUTH_MODE=required`, authenticate callers with relay keys and add only approved tenant IDs to `classification_tenants`. The classifier receives up to two user text turns and calls the configured upstream with the same provider credential source as completion. In managed mode, set `credentials: managed` and configure the dedicated upstream key and approved model IDs (see [authentication](docs/authentication.md)).
+
+1. Restart with `mode: shadow`; keep requesting the explicit baseline model. Check `classification.*` and `route.*` in the request timeline. `auto` is rejected in this mode.
+2. Compare actual task results on approved samples before enabling `active`. Restart with `mode: active`, then request `model: auto`. Explicit IDs still bypass classification. A missing or unusable classification uses the permitted, compatible default or rejects the request.
+3. To roll back, switch callers back to an explicit upstream model and restart with `mode: off`. Keep the routing file if stored route rules still reference its aliases. No database rollback is necessary.
+
 ## Policies
 
 On a fresh database, Garden Relay starts with no policies unless you opt into bootstrapping from `GARDEN_RELAY_POLICY_DIR`. Policies persisted in SQLite are loaded again on restart.
