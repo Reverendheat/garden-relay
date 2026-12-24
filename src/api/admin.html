@@ -1,0 +1,1220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Garden Relay</title>
+  <style>
+    :root {
+      --ink: #142e28;
+      --muted: #647570;
+      --line: #dce5e1;
+      --accent: #087454;
+      --mint: #e2f5ec;
+      --danger: #b43b33;
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+      color: var(--ink);
+      background: #f6f9f7;
+    }
+    * { box-sizing: border-box; min-width: 0; }
+    body, h1, h2, p, pre { margin: 0; }
+    h1, h2 { letter-spacing: -.04em; }
+    h1 { display: flex; align-items: center; gap: 11px; font-size: 22px; }
+    h2 { font-size: 26px; }
+    svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    h1 svg { width: 34px; height: 34px; fill: var(--accent); stroke: none; }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); }
+    button, input, select, textarea { font: inherit; color: inherit; border-radius: 9px; background: white; border: 1px solid #d2deda; padding: 9px 12px; }
+    input, select, textarea { width: 100%; }
+    button { cursor: pointer; font-weight: 550; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: background .15s; }
+    button:hover { background: #eef5f1; }
+    :focus-visible { outline: 3px solid #0a916946; outline-offset: 2px; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .primary { color: white; background: var(--accent); border-color: transparent; }
+    .primary:hover { background: #04563e; }
+    .danger { color: var(--danger); }
+    label { display: grid; gap: 7px; font-weight: 550; }
+    label :is(input,select) { font-weight: 400; }
+
+    .login-screen { display: grid; grid-template-columns: 1fr 1fr; min-height: 100svh; background: #fff; padding: 18px; }
+    .landscape { position: relative; border-radius: 22px; overflow: hidden; background: #b5dfcc; }
+    .landscape canvas { position: absolute; width: 100%; height: 100%; }
+    .landscape h1 { position: relative; padding: clamp(26px, 3.3vw, 64px); font-size: 26px; color: #063d32; }
+    .landscape svg { fill: currentColor; width: 40px; height: 40px; }
+    .login-panel { place-self: center; width: min(380px, 80%); padding: 30px 0; }
+    .shield { display: grid; place-items: center; width: 54px; height: 54px; background: var(--mint); color: var(--accent); border-radius: 16px; margin-bottom: 22px; }
+    .shield svg { width: 29px; height: 29px; }
+    .login-panel h2 { font-size: 36px; line-height: 1.25; }
+    .login-panel p { font-size: 16px; margin: 9px 0 32px; }
+    .secret { position: relative; margin: 8px 0 20px; }
+    .secret input { padding: 0 46px; height: 50px; font-size: 16px; }
+    .secret input::placeholder { color: #879590; }
+    .secret > svg, .secret button { position: absolute; top: 50%; transform: translateY(-50%); color: var(--muted); }
+    .secret > svg { left: 16px; }
+    .secret button { right: 5px; border: none; }
+    .login-panel .primary { width: 100%; height: 50px; font-size: 16px; gap: 12px; }
+    #login-error { display: block; margin-top: 15px; }
+
+    header, .toolbar, .row-actions, .result-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    header, .toolbar { justify-content: space-between; }
+    header { padding: 16px 2.5vw; background: white; border-bottom: 1px solid var(--line); }
+    #operator-name { margin-right: 10px; }
+    main { display: grid; grid-template-columns: 222px minmax(0,1fr); min-height: calc(100svh - 74px); }
+    nav { background: white; border-right: 1px solid var(--line); padding: 28px 14px; }
+    nav button { width: 100%; justify-content: flex-start; color: #536760; border: none; margin-bottom: 6px; gap: 12px; padding: 12px; }
+    nav button.active { background: var(--mint); color: #066046; }
+    nav span { margin-left: auto; background: #173b3310; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+    .content { width: 100%; max-width: 1600px; margin: 0 auto; padding: clamp(20px,3vw,48px); }
+    .content > section > .toolbar { margin-bottom: 24px; }
+    .row-actions > :is(input,select) { width: auto; max-width: 100%; flex: 1 1 auto; }
+    .split, .policy-layout, .builder, .builder-section, .field-grid, .playground-column, .playground-layout, .policy-editor-layout, .management-grid, .management-section { display: grid; gap: 18px; align-content: start; }
+    #requests-empty { text-align: center; background: white; border: 1px solid var(--line); border-radius: 14px; padding: 80px 22px; }
+    #requests-empty svg { color: var(--accent); background: var(--mint); width: 56px; height: 56px; border-radius: 50%; padding: 14px; box-shadow: 0 0 0 8px #f4fbf7; }
+    #requests-empty h3 { font-size: 19px; margin: 18px 0 6px; letter-spacing: -.03em; }
+    .split { grid-template-columns: 1.25fr 1fr; align-items: start; }
+    .field-grid, .management-grid, .playground-layout, .policy-editor-layout { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .wide { grid-column: 1/-1; }
+    .builder-section, .policy-layout > .field-grid, .management-section, .playground-column, [id$='-table'], pre { background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 2px 4px #19392e05; padding: 20px; }
+    .builder-section-title, .management-section h2 { font-size: 18px; font-weight: 650; }
+    [id$='-table'] { padding: 0; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 13px 16px; border-bottom: 1px solid var(--line); }
+    th { background: #fafcfb; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+    tr:last-child td { border: none; }
+    td[colspan] { text-align: center; padding: 36px 12px; }
+    td button { padding: 3px 0; border: none; background: transparent; color: var(--accent); }
+    td button:hover { text-decoration: underline; }
+    .selected-row { background: var(--mint); }
+    code, pre, textarea { font: 13px/1.65 ui-monospace, Menlo, monospace; }
+    pre { overflow: auto; max-height: 65vh; background: #132e29; color: #cffbea; }
+    textarea { padding: 14px; resize: vertical; min-height: 160px; }
+    #playground-request { min-height: 240px; }
+    #policy-editor { height: 100%; min-height: 400px; }
+    .result-summary, .status { border-radius: 8px; padding: 4px 9px; background: #eff3f2; font-size: 13px; }
+    .result-summary { padding: 12px; }
+    .status.pending, .matched { color: #895402; background: #fff5df; }
+    .status.approved, .status.completed, .not-matched { color: var(--accent); background: var(--mint); }
+    .status.denied, .status.failed, .error { color: var(--danger); background: #fff0ee; }
+    @media (max-width: 1050px) {
+      main, .split { grid-template-columns: 100%; min-height: auto; }
+      nav { display: flex; overflow: auto; padding: 10px; border-bottom: 1px solid var(--line); }
+      nav button { width: auto; flex: none; margin: 0; }
+    }
+    @media (max-width: 760px) {
+      .login-screen { grid-template-columns: 100%; grid-template-rows: clamp(160px,32svh,320px) 1fr; padding: 10px; }
+      .landscape h1 { font-size: 21px; padding: 18px; }
+      .landscape svg { width: 32px; height: 32px; }
+      .login-panel { width: min(380px,90%); }
+      .shield { display: none; }
+      .login-panel h2 { font-size: 30px; }
+      .login-panel p { margin-bottom: 24px; font-size: 15px; }
+      header { padding: 14px; }
+      nav { display: grid; grid-template-columns: repeat(4,1fr); padding: 6px; }
+      nav button { flex-direction: column; gap: 4px; font-size: 12px; padding: 9px 0; }
+      nav span { display: none; }
+      .content { padding: 16px; }
+      .management-grid, .playground-layout, .policy-editor-layout, .field-grid { grid-template-columns: 100%; }
+      .management-section, .playground-column, .builder-section { padding: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <section class="login-screen hidden" id="login-screen">
+    <div class="landscape">
+      <canvas id="forest" aria-hidden="true"></canvas>
+      <h1><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M2 4C15 4 19 9 17 21 6 21 2 15 2 4ZM34 1C35 13 30 18 20 18 19 7 24 2 34 1ZM34 21C32 31 25 35 14 33 16 24 22 20 34 21ZM3 22C10 22 14 25 13 32 6 32 3 29 3 22Z"/></svg>Garden Relay</h1>
+    </div>
+    <form class="login-panel" id="login-form">
+      <div class="shield"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11Q4 18 12 22Q20 18 20.5 11V5.5ZM8.5 12l2.5 2.5 5-5"/></svg></div>
+      <h2>Sign in</h2>
+      <p class="muted">Access the Garden Relay admin console.</p>
+      <label for="login-token">Bootstrap token</label>
+      <div class="secret">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+        <input id="login-token" type="password" placeholder="Enter your token" required autocomplete="current-password">
+        <button type="button" id="show-token" aria-label="Show token">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M1 12Q12 -3 23 12Q12 27 1 12Z"/><circle cx="12" cy="12" r="3"/><path class="hidden" id="eye-slash" d="M3 3l18 18"/></svg>
+        </button>
+      </div>
+      <button class="action primary" type="submit">Sign in <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+      <span role="alert" class="status failed hidden" id="login-error"></span>
+    </form>
+  </section>
+  <div id="admin-shell" class="hidden">
+  <header>
+    <h1><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M2 4C15 4 19 9 17 21 6 21 2 15 2 4ZM34 1C35 13 30 18 20 18 19 7 24 2 34 1ZM34 21C32 31 25 35 14 33 16 24 22 20 34 21ZM3 22C10 22 14 25 13 32 6 32 3 29 3 22Z"/></svg>Garden Relay</h1>
+    <div class="row-actions">
+      <span class="muted" id="operator-name"></span>
+      <button class="action" id="refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>Refresh</button>
+      <button class="action" id="logout"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></svg>Sign out</button>
+    </div>
+  </header>
+  <main>
+    <nav>
+      <button data-view="requests" class="active"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Requests <span id="request-count">0</span></button>
+      <button data-view="policies"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v7q0 5 8 10 8-5 8-10V5ZM9 12l2 2 4-4"/></svg>Policies <span id="policy-count">0</span></button>
+      <button data-view="playground"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3h6M10 3v7L4 20q0 1 1 1h14q1 0 1-1l-6-10V3M8 14h8"/></svg>Playground</button>
+      <button data-view="tenants"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h18M5 21V3h10v18m0-12h5v12M9 7h2m-2 4h2m-2 4h2"/></svg>Tenants <span id="tenant-count">0</span></button>
+    </nav>
+    <section class="content">
+      <section id="requests-view">
+        <div class="toolbar">
+          <h2>Recent Requests</h2>
+          <div class="row-actions">
+            <select aria-label="Filter by tenant" id="request-tenant"><option value="">All tenants</option></select>
+            <span class="muted" id="requests-updated"></span>
+          </div>
+        </div>
+        <div id="requests-empty" class="hidden">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+          <h3>No requests yet</h3>
+          <p class="muted">Send a request through the relay, then refresh to see it here.</p>
+        </div>
+        <div id="request-results" class="split">
+          <div id="requests-table"></div>
+          <pre id="request-detail" aria-label="Request details"></pre>
+        </div>
+      </section>
+
+      <section id="policies-view" class="hidden">
+        <div class="toolbar">
+          <h2>Policies</h2>
+          <div class="row-actions">
+            <button class="action" id="builder-from-json">Load JSON</button>
+            <button class="action" id="builder-to-json">Build JSON</button>
+            <button class="action primary" id="save-policy">Save Policy</button>
+          </div>
+        </div>
+        <div class="policy-layout">
+          <div id="policies-table"></div>
+          <div class="field-grid">
+            <label><span>Scope</span><select id="policy-scope"><option value="global">Global</option><option value="tenant">Tenant</option><option value="app">App</option></select></label>
+            <label><span>Tenant</span><select id="policy-tenant"></select></label>
+            <label><span>App</span><select id="policy-app"></select></label>
+          </div>
+          <div class="policy-editor-layout">
+            <div class="builder" id="policy-builder">
+              <div class="builder-section">
+                <div class="builder-section-title">Policy</div>
+                <div class="field-grid">
+                  <label class="wide"><span>Name</span><input id="builder-name" type="text"></label>
+                  <label><span>Phase</span><select id="builder-phase"></select></label>
+                </div>
+              </div>
+              <div class="builder-section">
+                <div class="builder-section-title">Condition</div>
+                <div class="field-grid">
+                  <label class="wide"><span>Field</span><select id="builder-condition"></select></label>
+                  <div class="wide field-grid" id="builder-condition-fields"></div>
+                </div>
+              </div>
+              <div class="builder-section">
+                <div class="builder-section-title">Effects</div>
+                <div id="builder-effects-table"></div>
+                <div class="row-actions">
+                  <button class="action" id="builder-add-effect">Add Effect</button>
+                  <button class="action danger" id="builder-remove-effect">Remove Effect</button>
+                </div>
+                <div class="field-grid">
+                  <label class="wide"><span>Selected effect</span><select id="builder-effect"></select></label>
+                </div>
+                <div class="field-grid" id="builder-effect-fields"></div>
+              </div>
+            </div>
+            <div class="editor-stack">
+              <textarea aria-label="Policy JSON" id="policy-editor" spellcheck="false"></textarea>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="playground-view" class="hidden">
+        <div class="toolbar">
+          <h2>Policy Playground</h2>
+          <div class="row-actions">
+            <button class="action" id="playground-use-draft">Use Policy Draft</button>
+            <button class="action primary" id="playground-run">Run Evaluation</button>
+          </div>
+        </div>
+        <div class="playground-layout">
+          <div class="playground-column">
+            <div class="field-grid">
+              <label><span>Tenant scope</span><select id="playground-tenant"><option value="">No tenant</option></select></label>
+              <label><span>App scope</span><select id="playground-app"><option value="">No app</option></select></label>
+            </div>
+            <label><span>Draft policy</span><textarea id="playground-policy" spellcheck="false"></textarea></label>
+            <label><span>Sample headers</span><textarea id="playground-headers" spellcheck="false"></textarea></label>
+          </div>
+          <div class="playground-column">
+            <label><span>Chat completion request</span><textarea id="playground-request" spellcheck="false"></textarea></label>
+            <label><span>Sample classification (route rules)</span><textarea id="playground-classification" spellcheck="false" placeholder='{"intent":"debugging","complexity":"high"}'></textarea></label>
+            <label><span>Optional provider response</span><textarea id="playground-response" spellcheck="false"></textarea></label>
+            <div class="result-summary" id="playground-summary">
+              <strong id="playground-status">Not run</strong>
+              <span class="muted" id="playground-phase"></span>
+            </div>
+            <pre id="playground-result">{}</pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="tenants-view" class="hidden">
+        <div class="toolbar">
+          <h2>Tenants and Access</h2>
+          <div class="row-actions">
+            <input id="new-tenant-name" type="text" placeholder="Tenant name">
+            <button class="action primary" id="create-tenant">Add Tenant</button>
+          </div>
+        </div>
+        <div class="management-grid">
+          <div class="management-section wide">
+            <label><span>Selected tenant</span><select id="tenant-select"></select></label>
+          </div>
+          <div class="management-section">
+            <div class="toolbar"><h2>Apps</h2></div>
+            <div id="apps-table"></div>
+            <div class="row-actions"><input id="new-app-name" type="text" placeholder="App name"><button class="action" id="create-app">Add App</button></div>
+          </div>
+          <div class="management-section">
+            <div class="toolbar"><h2>Users</h2></div>
+            <div id="users-table"></div>
+            <div class="field-grid">
+              <input id="new-user-external-id" type="text" placeholder="External ID">
+              <input id="new-user-display-name" type="text" placeholder="Display name">
+            </div>
+            <button class="action" id="create-user">Add User</button>
+          </div>
+          <div class="management-section wide">
+            <div class="toolbar"><h2>App Keys</h2></div>
+            <label><span>Selected app</span><select id="app-select"></select></label>
+            <div id="keys-table"></div>
+            <div class="row-actions"><input id="new-key-name" type="text" placeholder="Key name"><button class="action" id="create-key">Create Key</button></div>
+            <pre id="created-key" class="hidden"></pre>
+          </div>
+          <div class="management-section wide">
+            <div class="toolbar"><h2>Operators</h2></div>
+            <div id="operators-table"></div>
+            <div class="row-actions"><input id="new-operator-name" type="text" placeholder="Operator name"><button class="action" id="create-operator">Add Operator</button></div>
+            <pre id="created-operator-key" class="hidden"></pre>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+  </div>
+
+  <script>
+    const state = {
+      requests: [],
+      policies: [],
+      scopedPolicies: [],
+      activeView: "requests",
+      selectedRequestId: null,
+      requestTenantId: null,
+      builderEffects: [],
+      selectedEffectIndex: 0,
+      selectedPolicyId: null,
+      session: null,
+      tenants: [],
+      apps: [],
+      users: [],
+      keys: [],
+      operators: [],
+      selectedTenantId: null,
+      selectedAppId: null,
+    };
+
+    const policyTemplate = {
+      name: "require_tenant",
+      phase: "before_model",
+      if: { missing_header: "x-garden-tenant" },
+      then: { effect: "deny", reason: "Tenant header is required." }
+    };
+
+    const playgroundRequestTemplate = {
+      model: "gpt-4.1-mini",
+      messages: [{ role: "user", content: "Say hello from behind Garden Relay." }]
+    };
+
+    const phaseOptions = [
+      ["before_input", "before_input"],
+      ["before_model", "before_model"],
+      ["after_model", "after_model"],
+      ["before_response", "before_response"],
+    ];
+
+    const conditionOptions = [
+      ["always", "always"],
+      ["missing_header", "missing_header"],
+      ["header_equals", "header_equals"],
+      ["model", "model"],
+      ["tenant_id", "tenant_id"],
+      ["app_id", "app_id"],
+      ["user_id", "user_id"],
+      ["input_contains", "input_contains"],
+      ["request_json_equals", "request_json_equals"],
+      ["response_contains", "response_contains"],
+      ["response_json_equals", "response_json_equals"],
+      ["estimated_input_tokens_greater_than", "estimated_input_tokens_greater_than"],
+      ["tool_name", "tool_name"],
+    ];
+
+    const effectOptions = [
+      ["deny", "deny"],
+      ["log", "log"],
+      ["disable_tools", "disable_tools"],
+      ["augment", "augment"],
+    ];
+
+    const $ = (id) => document.getElementById(id);
+    const pretty = (value) => JSON.stringify(value, null, 2);
+
+    // Draw the login illustration locally, with a stable seed across resizes.
+    function landscape(canvas) {
+      if (!canvas.clientWidth) return;
+      const width = canvas.width = Math.min(1800, canvas.clientWidth * 2);
+      const height = canvas.height = Math.min(2200, canvas.clientHeight * 2);
+      const ctx = canvas.getContext('2d');
+      let seed = 71;
+      const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+      const gradient = (start, end, ...colors) => {
+        const fill = ctx.createLinearGradient(0, start * height, 0, end * height);
+        colors.forEach((color, i) => fill.addColorStop(i / (colors.length - 1), color));
+        return fill;
+      };
+      ctx.fillStyle = gradient(0, .65, '#8dcebf', '#d2eace', '#ffedbb', '#ffce91');
+      ctx.fillRect(0, 0, width, height);
+      const radius = Math.min(width, height) * .117;
+      ctx.shadowColor = '#fff4ac';
+      ctx.shadowBlur = 80;
+      ctx.fillStyle = '#fffde2';
+      ctx.beginPath();
+      ctx.arc(width * .65, height * .382, radius, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      function pine(x, y, size) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - size);
+        for (const side of [1, -1]) {
+          ctx.moveTo(x, y - size);
+          for (let i = 1; i <= 26; i++) {
+            const spread = size * (.017 + i / 175) * (.5 + random() * .6);
+            const level = y - size + i * size / 26;
+            ctx.lineTo(x + side * spread, level);
+            ctx.lineTo(x + side * spread * .46, level - size * .045);
+          }
+          ctx.lineTo(x, y + 2);
+          ctx.closePath();
+        }
+        ctx.fill();
+      }
+
+      // Interpolate ridge profiles, adding successively finer rock contours.
+      function ridge(profile, top, bottom, trees = 0) {
+        let points = profile.map(v => v * height);
+        let variation = height * .043;
+        while (points.length < width) {
+          const next = [points[0]];
+          for (let i = 1; i < points.length; i++) {
+            next.push((points[i-1] + points[i]) / 2 + (random() - .5) * variation, points[i]);
+          }
+          variation *= .62;
+          points = next;
+        }
+        ctx.fillStyle = gradient(Math.min(...profile), Math.max(...profile) + .1, top, bottom);
+        ctx.beginPath();
+        ctx.moveTo(0, height);
+        points.forEach((y, i) => ctx.lineTo(i * width / (points.length - 1), y));
+        ctx.lineTo(width, height);
+        ctx.fill();
+        if (trees) {
+          const size = Math.min(height, width) * trees;
+          for (let x = 0; x < width; x += 1 + random() * size * .11) {
+            pine(x, points[Math.floor(x / width * (points.length - 1))] + size * .08, size * (.15 + random() ** 3));
+          }
+        }
+      }
+      ridge([.42,.38,.42,.46,.43,.48,.51,.46,.42], '#b3cbac', '#ffe3ad');
+      ridge([.39,.46,.49,.52,.55,.51,.49,.45,.36], '#82b5a1', '#fceabc');
+      ridge([.44,.47,.51,.56,.58,.62,.58,.54,.52], '#60a594', '#d5deac', .012);
+      ridge([.66,.63,.64,.625,.61,.58,.54,.52,.45], '#3b9183', '#bdd9a4', .026);
+      ridge([.5,.55,.58,.63,.66,.68,.7,.74,.75], '#2a8371', '#94c594', .035);
+      ridge([.81,.78,.76,.74,.72,.69,.66,.61,.59], '#17675e', '#60a987', .06);
+      ridge([.63,.69,.71,.76,.79,.82,.86,.88,.92], '#10534c', '#368769', .095);
+      ridge([.98,.93,.92,.9,.87,.85,.82,.78,.74], '#08483f', '#146153', .14);
+      ridge([.82,.84,.87,.93,.96,1,1.04,1.08,1.1], '#073b36', '#052f30', .24);
+      ridge([1.2,1.2,1.1,1.1,1.05,1.02,.98,.94,.91], '#073533', '#042f2e', .28);
+
+      const pixels = ctx.getImageData(0, 0, width, height);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const grain = (random() - .5) * 14;
+        for (let c = 0; c < 3; c++) pixels.data[i+c] += grain;
+      }
+      ctx.putImageData(pixels, 0, 0);
+    }
+    new ResizeObserver(() => landscape($('forest'))).observe($('forest'));
+    $('show-token').addEventListener('click', () => {
+      const visible = $('login-token').type === 'password';
+      $('login-token').type = visible ? 'text' : 'password';
+      $('show-token').setAttribute('aria-label', visible ? 'Hide token' : 'Show token');
+      $('eye-slash').classList.toggle('hidden', !visible);
+    });
+
+    async function fetchJson(path, options) {
+      const response = await fetch(path, options);
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || response.statusText);
+      }
+      return response.json();
+    }
+
+    async function refresh() {
+      const [requests, scopedPolicies, tenants, operators] = await Promise.all([
+        fetchJson(state.requestTenantId ? `/v1/requests?tenant_id=${encodeURIComponent(state.requestTenantId)}` : "/v1/requests"),
+        fetchJson("/v1/scoped-policies"),
+        fetchJson("/v1/tenants"),
+        fetchJson("/v1/operators"),
+      ]);
+      state.requests = requests;
+      state.scopedPolicies = scopedPolicies;
+      state.policies = scopedPolicies.map((record) => record.policy);
+      state.tenants = tenants;
+      state.operators = operators;
+      if (!state.requests.some((request) => request.request_id === state.selectedRequestId)) {
+        state.selectedRequestId = state.requests[0]?.request_id || null;
+      }
+      if (!state.tenants.some((tenant) => tenant.id === state.selectedTenantId)) {
+        state.selectedTenantId = state.tenants[0]?.id || null;
+      }
+      await loadTenantResources();
+      render();
+    }
+
+    function render() {
+      $("request-count").textContent = state.requests.length;
+      $("policy-count").textContent = state.policies.length;
+      $("tenant-count").textContent = state.tenants.length;
+      renderRequests();
+      renderPolicies();
+      renderTenants();
+    }
+
+    async function loadTenantResources() {
+      if (!state.selectedTenantId) {
+        state.apps = [];
+        state.users = [];
+        state.keys = [];
+        state.selectedAppId = null;
+        return;
+      }
+      [state.apps, state.users] = await Promise.all([
+        fetchJson(`/v1/tenants/${encodeURIComponent(state.selectedTenantId)}/apps`),
+        fetchJson(`/v1/tenants/${encodeURIComponent(state.selectedTenantId)}/users`),
+      ]);
+      if (!state.apps.some((app) => app.id === state.selectedAppId)) {
+        state.selectedAppId = state.apps[0]?.id || null;
+      }
+      state.keys = state.selectedAppId
+        ? await fetchJson(`/v1/apps/${encodeURIComponent(state.selectedAppId)}/keys`)
+        : [];
+    }
+
+    function renderTenants() {
+      $("tenant-select").innerHTML = state.tenants.map((tenant) => `<option value="${escapeHtml(tenant.id)}">${escapeHtml(tenant.name)}</option>`).join("");
+      $("tenant-select").value = state.selectedTenantId || "";
+      $("app-select").innerHTML = state.apps.map((app) => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join("");
+      $("app-select").value = state.selectedAppId || "";
+      $("apps-table").innerHTML = table(["Name", "Status"], state.apps.map((app) => [escapeHtml(app.name), app.active ? "Active" : "Inactive"]));
+      $("users-table").innerHTML = table(["External ID", "Name"], state.users.map((user) => [escapeHtml(user.external_id), escapeHtml(user.display_name || "")]));
+      $("keys-table").innerHTML = table(["Name", "Prefix", "Status", ""], state.keys.map((key) => [
+        escapeHtml(key.name),
+        `<code>${escapeHtml(key.prefix)}</code>`,
+        key.revoked_at ? "Revoked" : "Active",
+        key.revoked_at ? "" : `<button class="action danger" data-revoke-key="${escapeHtml(key.id)}">Revoke</button>`,
+      ]));
+      $("operators-table").innerHTML = table(["Name", "Status", ""], state.operators.map((operator) => [
+        escapeHtml(operator.name),
+        operator.active ? "Active" : "Inactive",
+        operator.active && operator.id !== state.session?.operator?.id ? `<button class="action danger" data-deactivate-operator="${escapeHtml(operator.id)}">Deactivate</button>` : "",
+      ]));
+    }
+
+    function initializePlayground() {
+      $("playground-policy").value ||= pretty(state.policies[0] || policyTemplate);
+      $("playground-headers").value ||= pretty({});
+      $("playground-request").value ||= pretty(playgroundRequestTemplate);
+      $("playground-tenant").innerHTML = `<option value="">No tenant</option>${state.tenants.map((tenant) => `<option value="${escapeHtml(tenant.id)}">${escapeHtml(tenant.name)}</option>`).join("")}`;
+      const apps = state.apps.filter((app) => app.tenant_id === $("playground-tenant").value);
+      $("playground-app").innerHTML = `<option value="">No app</option>${apps.map((app) => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join("")}`;
+    }
+
+    async function runPlayground() {
+      const runButton = $("playground-run");
+      runButton.disabled = true;
+      runButton.textContent = "Running...";
+      setPlaygroundSummary("Running", "", "");
+      try {
+        const responseText = $("playground-response").value.trim();
+        const classificationText = $("playground-classification").value.trim();
+        const result = await fetchJson("/v1/playground/evaluate", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            policy: parseRequiredJson("Draft policy", $("playground-policy").value),
+            headers: parseRequiredJson("Sample headers", $("playground-headers").value),
+            request: parseRequiredJson("Chat completion request", $("playground-request").value),
+            response: responseText ? parseRequiredJson("Provider response", responseText) : null,
+            classification: classificationText ? parseRequiredJson("Sample classification", classificationText) : null,
+            tenant_id: $("playground-tenant").value || null,
+            app_id: $("playground-app").value || null,
+          }),
+        });
+        $("playground-result").textContent = pretty(Object.hasOwn(result, "route") ? result : result.decision);
+        setPlaygroundSummary(
+          result.matched ? "Matched" : "Not matched",
+          result.decision.phase,
+          result.matched ? "matched" : "not-matched"
+        );
+      } catch (error) {
+        $("playground-result").textContent = formatApiError(error.message);
+        setPlaygroundSummary("Evaluation failed", "", "error");
+      } finally {
+        runButton.disabled = false;
+        runButton.textContent = "Run Evaluation";
+      }
+    }
+
+    function setPlaygroundSummary(status, phase, className) {
+      $("playground-status").textContent = status;
+      $("playground-phase").textContent = phase;
+      $("playground-summary").className = `result-summary ${className}`.trim();
+    }
+
+    function parseRequiredJson(label, value) {
+      try {
+        return JSON.parse(value);
+      } catch (error) {
+        throw new Error(`${label}: ${error.message}`);
+      }
+    }
+
+    function formatApiError(message) {
+      try {
+        const value = JSON.parse(message);
+        return value.message || pretty(value);
+      } catch {
+        return message;
+      }
+    }
+
+    function renderRequests() {
+      $("request-tenant").innerHTML = `<option value="">All tenants</option>${state.tenants.map((tenant) => `<option value="${escapeHtml(tenant.id)}">${escapeHtml(tenant.name)}</option>`).join("")}`;
+      $("request-tenant").value = state.requestTenantId || "";
+      $("requests-updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      $("requests-empty").classList.toggle("hidden", state.requests.length > 0);
+      $("request-results").classList.toggle("hidden", !state.requests.length);
+      if (!state.requests.length) {
+        $("requests-table").replaceChildren();
+        $("request-detail").textContent = "";
+        return;
+      }
+
+      $("requests-table").innerHTML = table(["Request", "Model", "Tenant", "Status"], state.requests.map((request) => {
+        const relay = request.relay_request || {};
+        const meta = relay.metadata || {};
+        const status = request.outcome ? request.outcome.status : "running";
+        return {
+          rowClass: request.request_id === state.selectedRequestId ? "selected-row" : "",
+          cells: [
+            `<button class="action" data-request="${request.request_id}">${shortId(request.request_id)}</button>`,
+            escapeHtml(relay.model || ""),
+            escapeHtml(meta.tenant_id || ""),
+            `<span class="status ${escapeHtml(status)}">${escapeHtml(status)}</span>`
+          ],
+        };
+      }));
+      const selectedRequest = state.requests.find((request) => request.request_id === state.selectedRequestId) || state.requests[0];
+      $("request-detail").textContent = pretty(selectedRequest);
+    }
+
+    function renderPolicies() {
+      $("policy-editor").value ||= pretty(state.policies[0] || policyTemplate);
+      fillBuilderFromPolicy(parsePolicyEditor() || state.policies[0] || policyTemplate);
+      $("policies-table").innerHTML = table(["Name", "Scope", "Phase", "Effect"], state.scopedPolicies.map((record) => [
+        `<button class="action" data-policy-id="${escapeHtml(record.policy_id)}">${escapeHtml(record.policy.name)}</button>`,
+        escapeHtml(record.app_id || record.tenant_id || "Global"),
+        escapeHtml(record.policy.phase),
+        escapeHtml(effectSummary(record.policy.then)),
+      ]));
+      renderPolicyScopeOptions();
+    }
+
+    function renderPolicyScopeOptions() {
+      const tenantId = $("policy-tenant").value;
+      const appId = $("policy-app").value;
+      $("policy-tenant").innerHTML = state.tenants.map((tenant) => `<option value="${escapeHtml(tenant.id)}">${escapeHtml(tenant.name)}</option>`).join("");
+      $("policy-tenant").value = tenantId || state.selectedTenantId || state.tenants[0]?.id || "";
+      const apps = state.apps.filter((app) => app.tenant_id === $("policy-tenant").value);
+      $("policy-app").innerHTML = apps.map((app) => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join("");
+      $("policy-app").value = appId || apps[0]?.id || "";
+    }
+
+    function renderBuilderOptions() {
+      $("builder-phase").innerHTML = optionsHtml(phaseOptions);
+      $("builder-condition").innerHTML = optionsHtml(conditionOptions);
+      $("builder-effect").innerHTML = optionsHtml(effectOptions);
+      renderConditionFields();
+      state.builderEffects = [clone(policyTemplate.then)];
+      state.selectedEffectIndex = 0;
+      fillSelectedEffectFields();
+    }
+
+    function renderConditionFields() {
+      const type = $("builder-condition").value;
+      const fields = $("builder-condition-fields");
+      if (type === "always") {
+        fields.innerHTML = `<label><span>Value</span><select id="builder-condition-value"><option value="true">true</option><option value="false">false</option></select></label>`;
+      } else if (type === "header_equals") {
+        fields.innerHTML = `${inputHtml("builder-condition-name", "Header")} ${inputHtml("builder-condition-value", "Value")}`;
+      } else if (type === "request_json_equals" || type === "response_json_equals") {
+        fields.innerHTML = `${inputHtml("builder-condition-pointer", "Pointer")} ${inputHtml("builder-condition-json", "Value", "wide")}`;
+      } else {
+        fields.innerHTML = inputHtml("builder-condition-value", "Value", "wide", type === "estimated_input_tokens_greater_than" ? "number" : "text");
+      }
+    }
+
+    function renderEffectFields() {
+      const effect = $("builder-effect").value;
+      const fields = $("builder-effect-fields");
+      if (effect === "log") {
+        fields.innerHTML = `
+          <label><span>Level</span><select id="builder-effect-level"><option value="trace">trace</option><option value="debug">debug</option><option value="info" selected>info</option><option value="warn">warn</option><option value="error">error</option></select></label>
+          ${inputHtml("builder-effect-message", "Message")}
+        `;
+      } else if (effect === "disable_tools") {
+        fields.innerHTML = inputHtml("builder-effect-tools", "Tools", "wide");
+      } else if (effect === "augment") {
+        fields.innerHTML = `
+          <label class="wide"><span>Augment mode</span><select id="builder-effect-mode"><option value="append">append</option><option value="prepend">prepend</option><option value="replace">replace</option></select></label>
+          <label><span>Role</span><select id="builder-effect-role"><option value="system">system</option><option value="developer">developer</option><option value="user">user</option><option value="assistant">assistant</option><option value="tool">tool</option></select></label>
+          ${inputHtml("builder-effect-content", "Content", "wide")}
+        `;
+      } else {
+        fields.innerHTML = inputHtml("builder-effect-reason", "Reason", "wide");
+      }
+    }
+
+    function renderEffectsList() {
+      $("builder-effects-table").innerHTML = table(["Effect", "Details"], state.builderEffects.map((effect, index) => ({
+        rowClass: index === state.selectedEffectIndex ? "selected-row" : "",
+        cells: [
+          `<button class="action" data-builder-effect-index="${index}">${escapeHtml(effect.effect || "effect")}</button>`,
+          escapeHtml(effectDetails(effect)),
+        ],
+      })));
+    }
+
+    function inputHtml(id, label, className = "", type = "text") {
+      return `<label class="${className}"><span>${label}</span><input id="${id}" type="${type}"></label>`;
+    }
+
+    function optionsHtml(options) {
+      return options.map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
+    }
+
+    function fillBuilderFromPolicy(policy) {
+      if (!$("builder-name")) return;
+
+      $("builder-name").value = policy?.name || policyTemplate.name;
+      $("builder-phase").value = policy?.phase || policyTemplate.phase;
+
+      const condition = policy?.if || policyTemplate.if;
+      const conditionType = firstKnownKey(condition, conditionOptions.map(([value]) => value)) || "missing_header";
+      $("builder-condition").value = conditionType;
+      renderConditionFields();
+      fillConditionFields(conditionType, condition?.[conditionType]);
+
+      state.builderEffects = effectsFromPolicy(policy);
+      state.selectedEffectIndex = 0;
+      fillSelectedEffectFields();
+    }
+
+    function fillConditionFields(type, value) {
+      if (type === "always") {
+        $("builder-condition-value").value = String(value ?? true);
+      } else if (type === "header_equals") {
+        $("builder-condition-name").value = value?.name || "";
+        $("builder-condition-value").value = value?.value || "";
+      } else if (type === "request_json_equals" || type === "response_json_equals") {
+        $("builder-condition-pointer").value = value?.pointer || "";
+        $("builder-condition-json").value = value?.value === undefined ? "" : JSON.stringify(value.value);
+      } else {
+        $("builder-condition-value").value = value ?? "";
+      }
+    }
+
+    function fillEffectFields(effect) {
+      if (effect.effect === "log") {
+        $("builder-effect-level").value = effect.level || "info";
+        $("builder-effect-message").value = effect.message || effect.reason || "";
+      } else if (effect.effect === "disable_tools") {
+        $("builder-effect-tools").value = (effect.tools || []).join(", ");
+      } else if (effect.effect === "augment") {
+        const message = effect.messages?.[0] || {};
+        $("builder-effect-mode").value = effect.mode || "append";
+        $("builder-effect-role").value = message.role || "system";
+        $("builder-effect-content").value = message.content || "";
+      } else {
+        $("builder-effect-reason").value = effect.reason || "";
+      }
+    }
+
+    function fillSelectedEffectFields() {
+      const effect = selectedBuilderEffect();
+      $("builder-effect").value = effect.effect || policyTemplate.then.effect;
+      renderEffectFields();
+      fillEffectFields(effect);
+      renderEffectsList();
+    }
+
+    function buildPolicyFromBuilder() {
+      updateSelectedEffectFromFields();
+      const conditionType = $("builder-condition").value;
+      return {
+        name: $("builder-name").value.trim() || policyTemplate.name,
+        phase: $("builder-phase").value,
+        if: buildCondition(conditionType),
+        then: buildAction(),
+      };
+    }
+
+    function syncPolicyEditorFromBuilder() {
+      $("policy-editor").value = pretty(buildPolicyFromBuilder());
+    }
+
+    function buildCondition(type) {
+      if (type === "always") {
+        return { always: $("builder-condition-value").value === "true" };
+      }
+      if (type === "header_equals") {
+        return { header_equals: { name: $("builder-condition-name").value.trim(), value: $("builder-condition-value").value } };
+      }
+      if (type === "request_json_equals" || type === "response_json_equals") {
+        return {
+          [type]: {
+            pointer: $("builder-condition-pointer").value.trim(),
+            value: parseJsonValue($("builder-condition-json").value),
+          },
+        };
+      }
+      if (type === "estimated_input_tokens_greater_than") {
+        return { [type]: Number($("builder-condition-value").value || 0) };
+      }
+      return { [type]: $("builder-condition-value").value };
+    }
+
+    function buildEffect(effect) {
+      if (effect === "log") {
+        return {
+          effect,
+          level: $("builder-effect-level").value,
+          message: $("builder-effect-message").value,
+        };
+      }
+      if (effect === "disable_tools") {
+        return {
+          effect,
+          tools: splitList($("builder-effect-tools").value),
+        };
+      }
+      if (effect === "augment") {
+        return {
+          effect,
+          mode: $("builder-effect-mode").value,
+          messages: [{
+            role: $("builder-effect-role").value,
+            content: $("builder-effect-content").value,
+          }],
+        };
+      }
+      return {
+        effect,
+        reason: $("builder-effect-reason").value,
+      };
+    }
+
+    function buildAction() {
+      const effects = state.builderEffects.length ? state.builderEffects.map(clone) : [clone(policyTemplate.then)];
+      if (effects.length === 1) {
+        return effects[0];
+      }
+      return { effects };
+    }
+
+    function updateSelectedEffectFromFields() {
+      if (!$("builder-effect") || !state.builderEffects.length) return;
+      state.builderEffects[state.selectedEffectIndex] = buildEffect($("builder-effect").value);
+      renderEffectsList();
+    }
+
+    function selectedBuilderEffect() {
+      if (!state.builderEffects.length) {
+        state.builderEffects = [clone(policyTemplate.then)];
+      }
+      if (state.selectedEffectIndex >= state.builderEffects.length) {
+        state.selectedEffectIndex = state.builderEffects.length - 1;
+      }
+      return state.builderEffects[state.selectedEffectIndex];
+    }
+
+    function effectsFromPolicy(policy) {
+      if (Array.isArray(policy?.then?.effects) && policy.then.effects.length) {
+        return policy.then.effects.map(clone);
+      }
+      if (policy?.then?.effect) {
+        return [clone(policy.then)];
+      }
+      return [clone(policyTemplate.then)];
+    }
+
+    function defaultEffectFor(effect) {
+      if (effect === "log") {
+        return { effect, level: "info", message: "Policy matched." };
+      }
+      if (effect === "disable_tools") {
+        return { effect, tools: [] };
+      }
+      if (effect === "augment") {
+        return { effect, mode: "append", messages: [{ role: "system", content: "" }] };
+      }
+      return { effect, reason: "Request denied by policy." };
+    }
+
+    function effectSummary(action) {
+      if (Array.isArray(action?.effects)) {
+        return action.effects.map((effect) => effect.effect).join(", ");
+      }
+      return action?.effect || "";
+    }
+
+    function effectDetails(effect) {
+      if (effect.effect === "log") {
+        return effect.message || effect.reason || effect.level || "";
+      }
+      if (effect.effect === "disable_tools") {
+        return (effect.tools || []).join(", ");
+      }
+      if (effect.effect === "augment") {
+        const messages = effect.messages?.map((message) => `${message.role}: ${message.content}`).join(" | ") || "";
+        return `${effect.mode || "append"} ${messages}`.trim();
+      }
+      return effect.reason || "";
+    }
+
+    function clone(value) {
+      return JSON.parse(JSON.stringify(value));
+    }
+
+    function parsePolicyEditor() {
+      try {
+        return JSON.parse($("policy-editor").value);
+      } catch {
+        return null;
+      }
+    }
+
+    function parseJsonValue(value) {
+      if (!value.trim()) return null;
+      try {
+        return JSON.parse(value);
+      } catch {
+        return value;
+      }
+    }
+
+    function splitList(value) {
+      return value.split(",").map((item) => item.trim()).filter(Boolean);
+    }
+
+    function firstKnownKey(value, keys) {
+      return keys.find((key) => Object.prototype.hasOwnProperty.call(value || {}, key));
+    }
+
+    function table(headers, rows) {
+      return `<table><thead><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody>${
+        rows.length
+          ? rows.map((row) => {
+              const cells = Array.isArray(row) ? row : row.cells;
+              const rowClass = Array.isArray(row) ? "" : row.rowClass;
+              return `<tr class="${escapeHtml(rowClass || "")}">${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
+            }).join("")
+          : `<tr><td colspan="${headers.length}" class="muted">No records</td></tr>`
+      }</tbody></table>`;
+    }
+
+    function shortId(id) {
+      return id ? id.slice(0, 8) : "";
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    async function establishSession() {
+      const response = await fetch("/v1/admin/session");
+      if (!response.ok) {
+        $("login-screen").classList.remove("hidden");
+        $("admin-shell").classList.add("hidden");
+        return false;
+      }
+      state.session = await response.json();
+      $("operator-name").textContent = state.session.operator.name;
+      $("login-screen").classList.add("hidden");
+      $("admin-shell").classList.remove("hidden");
+      await refresh();
+      return true;
+    }
+
+    $("login-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      $("login-error").classList.add("hidden");
+      try {
+        await fetchJson("/v1/admin/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: $("login-token").value }),
+        });
+        $("login-token").value = "";
+        await establishSession();
+      } catch (error) {
+        $("login-error").textContent = formatApiError(error.message);
+        $("login-error").classList.remove("hidden");
+      }
+    });
+
+    document.addEventListener("click", async (event) => {
+      const target = event.target.closest("button");
+      if (!target) return;
+
+      if (target.dataset.view) {
+        state.activeView = target.dataset.view;
+        document.querySelectorAll("nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === state.activeView));
+        ["requests", "policies", "playground", "tenants"].forEach((view) => $(`${view}-view`).classList.toggle("hidden", view !== state.activeView));
+        if (state.activeView === "playground") initializePlayground();
+      }
+
+      if (target.id === "refresh") {
+        await refresh();
+      }
+
+      if (target.id === "logout") {
+        await fetch("/v1/admin/logout", { method: "POST" });
+        state.session = null;
+        if ($("login-token").type === "text") $("show-token").click();
+        $("admin-shell").classList.add("hidden");
+        $("login-screen").classList.remove("hidden");
+      }
+
+      if (target.id === "create-tenant") {
+        await fetchJson("/v1/tenants", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: $("new-tenant-name").value }),
+        });
+        $("new-tenant-name").value = "";
+        await refresh();
+      }
+
+      if (target.id === "create-app" && state.selectedTenantId) {
+        await fetchJson(`/v1/tenants/${encodeURIComponent(state.selectedTenantId)}/apps`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: $("new-app-name").value }),
+        });
+        $("new-app-name").value = "";
+        await refresh();
+      }
+
+      if (target.id === "create-user" && state.selectedTenantId) {
+        await fetchJson(`/v1/tenants/${encodeURIComponent(state.selectedTenantId)}/users`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            external_id: $("new-user-external-id").value,
+            display_name: $("new-user-display-name").value || null,
+          }),
+        });
+        $("new-user-external-id").value = "";
+        $("new-user-display-name").value = "";
+        await refresh();
+      }
+
+      if (target.id === "create-key" && state.selectedAppId) {
+        const created = await fetchJson(`/v1/apps/${encodeURIComponent(state.selectedAppId)}/keys`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            tenant_id: state.selectedTenantId,
+            name: $("new-key-name").value,
+          }),
+        });
+        $("new-key-name").value = "";
+        $("created-key").textContent = created.secret;
+        $("created-key").classList.remove("hidden");
+        await refresh();
+      }
+
+      if (target.dataset.revokeKey && state.selectedAppId) {
+        await fetch(`/v1/apps/${encodeURIComponent(state.selectedAppId)}/keys/${encodeURIComponent(target.dataset.revokeKey)}`, { method: "DELETE" });
+        await refresh();
+      }
+
+      if (target.id === "create-operator") {
+        const created = await fetchJson("/v1/operators", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: $("new-operator-name").value }),
+        });
+        $("new-operator-name").value = "";
+        $("created-operator-key").textContent = created.secret;
+        $("created-operator-key").classList.remove("hidden");
+        await refresh();
+      }
+
+      if (target.dataset.deactivateOperator) {
+        await fetch(`/v1/operators/${encodeURIComponent(target.dataset.deactivateOperator)}`, { method: "DELETE" });
+        await refresh();
+      }
+
+      if (target.dataset.request) {
+        const request = state.requests.find((item) => item.request_id === target.dataset.request);
+        state.selectedRequestId = request?.request_id || null;
+        $("request-detail").textContent = pretty(request || {});
+        renderRequests();
+      }
+
+      if (target.dataset.policyId) {
+        const record = state.scopedPolicies.find((item) => item.policy_id === target.dataset.policyId);
+        const policy = record?.policy;
+        $("policy-editor").value = pretty(policy || policyTemplate);
+        fillBuilderFromPolicy(policy || policyTemplate);
+        $("policy-scope").value = record?.app_id ? "app" : record?.tenant_id ? "tenant" : "global";
+        $("policy-tenant").value = record?.tenant_id || "";
+        renderPolicyScopeOptions();
+        $("policy-app").value = record?.app_id || "";
+        state.selectedPolicyId = record?.policy_id || null;
+      }
+
+      if (target.id === "builder-to-json") {
+        $("policy-editor").value = pretty(buildPolicyFromBuilder());
+      }
+
+      if (target.id === "builder-from-json") {
+        fillBuilderFromPolicy(parsePolicyEditor() || policyTemplate);
+      }
+
+      if (target.dataset.builderEffectIndex) {
+        updateSelectedEffectFromFields();
+        state.selectedEffectIndex = Number(target.dataset.builderEffectIndex);
+        fillSelectedEffectFields();
+        syncPolicyEditorFromBuilder();
+      }
+
+      if (target.id === "builder-add-effect") {
+        updateSelectedEffectFromFields();
+        state.builderEffects.push(defaultEffectFor("log"));
+        state.selectedEffectIndex = state.builderEffects.length - 1;
+        fillSelectedEffectFields();
+        syncPolicyEditorFromBuilder();
+      }
+
+      if (target.id === "builder-remove-effect") {
+        if (state.builderEffects.length > 1) {
+          state.builderEffects.splice(state.selectedEffectIndex, 1);
+          state.selectedEffectIndex = Math.max(0, state.selectedEffectIndex - 1);
+          fillSelectedEffectFields();
+          syncPolicyEditorFromBuilder();
+        }
+      }
+
+      if (target.id === "save-policy") {
+        const policy = JSON.parse($("policy-editor").value);
+        const scope = $("policy-scope").value;
+        await fetchJson("/v1/scoped-policies", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            policy_id: state.selectedPolicyId || null,
+            tenant_id: scope === "global" ? null : $("policy-tenant").value,
+            app_id: scope === "app" ? $("policy-app").value : null,
+            policy,
+          }),
+        });
+        state.selectedPolicyId = null;
+        await refresh();
+      }
+
+      if (target.id === "playground-use-draft") {
+        $("playground-policy").value = $("policy-editor").value || pretty(policyTemplate);
+      }
+
+      if (target.id === "playground-run") {
+        await runPlayground();
+      }
+    });
+
+    document.addEventListener("change", async (event) => {
+      if (event.target.id === "tenant-select") {
+        state.selectedTenantId = event.target.value || null;
+        state.selectedAppId = null;
+        await loadTenantResources();
+        renderTenants();
+      }
+      if (event.target.id === "request-tenant") {
+        state.requestTenantId = event.target.value || null;
+        await refresh();
+      }
+      if (event.target.id === "app-select") {
+        state.selectedAppId = event.target.value || null;
+        state.keys = state.selectedAppId ? await fetchJson(`/v1/apps/${encodeURIComponent(state.selectedAppId)}/keys`) : [];
+        renderTenants();
+      }
+      if (event.target.id === "policy-tenant") {
+        const apps = await fetchJson(`/v1/tenants/${encodeURIComponent(event.target.value)}/apps`);
+        $("policy-app").innerHTML = apps.map((app) => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join("");
+      }
+      if (event.target.id === "playground-tenant") {
+        const apps = event.target.value ? await fetchJson(`/v1/tenants/${encodeURIComponent(event.target.value)}/apps`) : [];
+        $("playground-app").innerHTML = `<option value="">No app</option>${apps.map((app) => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join("")}`;
+      }
+      if (event.target.id === "builder-condition") {
+        renderConditionFields();
+      }
+      if (event.target.id === "builder-effect") {
+        state.builderEffects[state.selectedEffectIndex] = defaultEffectFor(event.target.value);
+        renderEffectFields();
+        fillEffectFields(selectedBuilderEffect());
+      }
+      if (event.target.id.startsWith("builder-") && event.target.id !== "builder-from-json" && event.target.id !== "builder-to-json") {
+        syncPolicyEditorFromBuilder();
+      }
+    });
+
+    document.addEventListener("input", (event) => {
+      if (event.target.id.startsWith("builder-")) {
+        syncPolicyEditorFromBuilder();
+      }
+    });
+
+    renderBuilderOptions();
+    initializePlayground();
+    establishSession().catch((error) => {
+      $("request-detail").textContent = error.message;
+      $("login-screen").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>
